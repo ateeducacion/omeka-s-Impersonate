@@ -7,9 +7,18 @@
 </a><br>
 <small><a href="https://ateeducacion.github.io/omeka-s-playground/?blueprint=https%3A%2F%2Fraw.githubusercontent.com%2Fateeducacion%2Fomeka-s-Impersonate%2Frefs%2Fheads%2Fmain%2Fblueprint.json">Try in your browser</a></small>
 
-![Screenshot of the 3D Viewer](https://raw.githubusercontent.com/ateeducacion/omeka-s-Impersonate/refs/heads/main/.github/assets/screenshot.png)
+![Screenshot of the Impersonate module](https://raw.githubusercontent.com/ateeducacion/omeka-s-Impersonate/refs/heads/main/.github/assets/screenshot.png)
 
 Impersonate lets trusted staff sign in as another user to reproduce issues or provide support, then return to their own account safely.
+
+## Requirements
+
+- Omeka S 4.x
+- PHP 8.3+
+
+> Omeka S checks `omeka_version_constraint` when it discovers a module, but it does
+> not check the module's PHP requirement when installing from a ZIP. Upgrade PHP
+> before installing or activating this module.
 
 ## What it does
 

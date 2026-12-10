@@ -30,3 +30,11 @@ test.php                 export-ignore
 /coverage.xml export-ignore
 /.phpunit.cache export-ignore
 /.phpunit.result.cache export-ignore
+
+# Development and mutation-testing output
+/node_modules/          export-ignore
+/artifacts/             export-ignore
+/coverage/              export-ignore
+/.phpunit.cache/        export-ignore
+/test/.phpunit.cache/   export-ignore
+/test/.phpunit.result.cache export-ignore
