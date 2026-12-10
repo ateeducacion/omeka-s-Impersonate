@@ -45,4 +45,4 @@ Not installed: `omeka-s-theme-development`, `omeka-s-rest-api`, `omeka-s-linked-
 vocabularies or CLI commands. Install them the same way if that changes.
 
 Project rules take precedence. After the platform modernization the module targets Omeka S
-`^4.0.0` and PHP `^8.2`, matching the upstream skills' Omeka S 4.x assumptions.
+`^4.0.0` and PHP `^8.3`, matching the upstream skills' Omeka S 4.x assumptions.
