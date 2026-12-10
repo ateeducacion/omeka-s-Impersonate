@@ -16,6 +16,10 @@ Impersonate lets trusted staff sign in as another user to reproduce issues or pr
 - Omeka S 4.x
 - PHP 8.2+
 
+> Omeka S checks `omeka_version_constraint` when it discovers a module, but it does
+> not check the module's PHP requirement when installing from a ZIP. Upgrade PHP
+> before installing or activating this module.
+
 ## What it does
 
 - Adds a quick “switch to” link next to usernames on Admin → Users (and an icon in row actions).
