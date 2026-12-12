@@ -13,84 +13,24 @@ use Omeka\Entity\User;
 use Omeka\Mvc\Exception\PermissionDeniedException;
 use PHPUnit\Framework\TestCase;
 
-class ControllerTest extends TestCase
+final class ControllerTest extends TestCase
 {
-    public function testStartAndEndRejectGetRequests(): void
+    private array $messages = [];
+
+    protected function setUp(): void
     {
-        foreach (['startAction', 'endAction'] as $action) {
-            $controller = $this->controller();
-            $controller->request->method = 'GET';
-            $response = $controller->$action();
-            $this->assertSame(405, $response->status);
-            $this->assertSame('POST', $response->headers['Allow']);
+        $this->messages = [];
+    }
+
+    private function controller(
+        ?ImpersonationService $service = null,
+        ?User $target = null,
+        ?EntityManagerInterface $entityManager = null
+    ): ImpersonationController {
+        if ($entityManager === null) {
+            $entityManager = $this->createMock(EntityManagerInterface::class);
+            $entityManager->method('find')->willReturn($target);
         }
-    }
-
-    public function testStartRejectsInvalidTokensIdentifiersAndMissingUsers(): void
-    {
-        foreach ([[false, '2', 400], [true, '', 400], [true, '-1', 400], [true, 'abc', 400],
-            [true, null, 400], [true, '2', 404]] as [$valid, $id, $status]) {
-            $service = $this->createMock(ImpersonationService::class);
-            $service->method('isCsrfTokenValid')->willReturn($valid);
-            $service->expects($this->never())->method('startImpersonation');
-            $controller = $this->controller($service);
-            $controller->request->post = ['csrf' => 'token', 'target_user_id' => $id];
-            $this->assertSame($status, $controller->startAction()->status);
-        }
-    }
-
-    public function testSuccessfulStartUsesProxyAddressAndRedirectsToAdmin(): void
-    {
-        $service = $this->createMock(ImpersonationService::class);
-        $service->method('isCsrfTokenValid')->willReturn(true);
-        $target = new User(2, 'editor@example.org', 'editor');
-        $service->expects($this->once())->method('startImpersonation')->with($target, '192.0.2.1');
-        $controller = $this->controller($service, $target);
-        $controller->request->post = ['csrf' => 'token', 'target_user_id' => '2'];
-        $controller->request->server = ['HTTP_X_FORWARDED_FOR' => '192.0.2.1, 192.0.2.2'];
-        $this->assertSame('admin', $controller->startAction());
-    }
-
-    public function testStartMapsPermissionAndSessionFailuresToHttpStatus(): void
-    {
-        foreach ([new PermissionDeniedException('Denied'), new \RuntimeException('Active')] as $exception) {
-            $service = $this->createMock(ImpersonationService::class);
-            $service->method('isCsrfTokenValid')->willReturn(true);
-            $service->method('startImpersonation')->willThrowException($exception);
-            $controller = $this->controller($service, new User(2, 'a@example.org', 'author'));
-            $controller->request->post = ['csrf' => 'token', 'target_user_id' => 2];
-            $controller->request->server = ['REMOTE_ADDR' => '192.0.2.3'];
-            $response = $controller->startAction();
-            $this->assertSame($exception instanceof PermissionDeniedException ? 403 : 409, $response->status);
-            $this->assertSame($exception->getMessage(), $response->content);
-        }
-    }
-
-    public function testEndValidatesTokenRestoresSessionAndMapsFailures(): void
-    {
-        foreach ([null, new PermissionDeniedException('Denied'), new \RuntimeException('Gone')] as $exception) {
-            $service = $this->createMock(ImpersonationService::class);
-            $service->method('isCsrfTokenValid')->willReturn(true);
-            $call = $service->expects($this->once())->method('endImpersonation')->with('unknown');
-            if ($exception) {
-                $call->willThrowException($exception);
-            }
-            $controller = $this->controller($service);
-            $controller->request->post = ['csrf' => 'token'];
-            $response = $controller->endAction();
-            if ($exception) {
-                $this->assertSame($exception instanceof PermissionDeniedException ? 403 : 500, $response->status);
-            } else {
-                $this->assertSame('admin/user', $response);
-            }
-        }
-        $this->assertSame(400, $this->controller()->endAction()->status);
-    }
-
-    private function controller($service = null, $target = null): ImpersonationController
-    {
-        $entityManager = $this->createMock(EntityManagerInterface::class);
-        $entityManager->method('find')->willReturn($target);
         $controller = new ImpersonationController(
             $entityManager,
             $service ?? $this->createMock(ImpersonationService::class)
@@ -113,12 +53,19 @@ class ControllerTest extends TestCase
                     return $key === null ? $this->request->post : ($this->request->post[$key] ?? null);
                 }
             },
-            'messenger' => new class {
-                public function addError($text)
+            'messenger' => new class ($this->messages) {
+                private array $messages;
+                public function __construct(array &$messages)
                 {
+                    $this->messages = &$messages;
                 }
-                public function addSuccess($text)
+                public function addError($text): void
                 {
+                    $this->messages[] = ['error', $text];
+                }
+                public function addSuccess($text): void
+                {
+                    $this->messages[] = ['success', $text];
                 }
             },
             'redirect' => new class {
@@ -129,5 +76,268 @@ class ControllerTest extends TestCase
             },
         ];
         return $controller;
+    }
+
+    /** @return array<string, array{string}> */
+    public static function nonPostMethods(): array
+    {
+        return [
+            'GET' => ['GET'],
+            'HEAD' => ['HEAD'],
+            'PUT' => ['PUT'],
+            'PATCH' => ['PATCH'],
+            'DELETE' => ['DELETE'],
+        ];
+    }
+
+    /** @dataProvider nonPostMethods */
+    public function testStartAndEndRejectNonPostMethods(string $method): void
+    {
+        foreach (['startAction', 'endAction'] as $action) {
+            $service = $this->createMock(ImpersonationService::class);
+            $service->expects($this->never())->method('isCsrfTokenValid');
+            $service->expects($this->never())->method('startImpersonation');
+            $service->expects($this->never())->method('endImpersonation');
+
+            $controller = $this->controller($service);
+            $controller->request->method = $method;
+            $response = $controller->$action();
+
+            $this->assertSame(405, $response->status, $action);
+            $this->assertSame('POST', $response->headers['Allow'], $action);
+            $this->assertSame([], $this->messages, $action);
+        }
+    }
+
+    public function testStartRejectsInvalidTokensIdentifiersAndMissingUsers(): void
+    {
+        foreach ([[false, '2', 400], [true, '', 400], [true, '-1', 400], [true, 'abc', 400],
+            [true, null, 400], [true, '2', 404]] as [$valid, $id, $status]) {
+            $service = $this->createMock(ImpersonationService::class);
+            $service->method('isCsrfTokenValid')->willReturn($valid);
+            $service->expects($this->never())->method('startImpersonation');
+            $controller = $this->controller($service);
+            $controller->request->post = ['csrf' => 'token', 'target_user_id' => $id];
+            $response = $controller->startAction();
+
+            $this->assertInstanceOf(Response::class, $response);
+            $this->assertSame($status, $response->status);
+            $this->assertSame([], $this->messages);
+        }
+    }
+
+    public function testStartValidatesTheSubmittedCsrfTokenNameAndValue(): void
+    {
+        $service = $this->createMock(ImpersonationService::class);
+        $service->expects($this->once())->method('isCsrfTokenValid')
+            ->with(ImpersonationService::CSRF_START, 'submitted-token')
+            ->willReturn(false);
+        $service->expects($this->never())->method('startImpersonation');
+
+        $controller = $this->controller($service);
+        $controller->request->post = ['csrf' => 'submitted-token', 'target_user_id' => '2'];
+        $response = $controller->startAction();
+
+        $this->assertSame(400, $response->status);
+        $this->assertSame('Invalid CSRF token.', $response->content);
+        $this->assertSame([], $this->messages);
+    }
+
+    public function testEndValidatesTheSubmittedCsrfTokenNameAndValue(): void
+    {
+        $service = $this->createMock(ImpersonationService::class);
+        $service->expects($this->once())->method('isCsrfTokenValid')
+            ->with(ImpersonationService::CSRF_END, 'submitted-token')
+            ->willReturn(false);
+        $service->expects($this->never())->method('endImpersonation');
+
+        $controller = $this->controller($service);
+        $controller->request->post = ['csrf' => 'submitted-token'];
+        $response = $controller->endAction();
+
+        $this->assertSame(400, $response->status);
+        $this->assertSame('Invalid CSRF token.', $response->content);
+        $this->assertSame([], $this->messages);
+    }
+
+    public function testStartRejectsNonArrayPostParameters(): void
+    {
+        $service = $this->createMock(ImpersonationService::class);
+        $service->expects($this->once())->method('isCsrfTokenValid')
+            ->with(ImpersonationService::CSRF_START, null)
+            ->willReturn(false);
+        $service->expects($this->never())->method('startImpersonation');
+
+        $controller = $this->controller($service);
+        $controller->request->post = 'not-an-array';
+        $response = $controller->startAction();
+
+        $this->assertSame(400, $response->status);
+        $this->assertSame([], $this->messages);
+    }
+
+    public function testSuccessfulStartUsesTheExactTargetAndRedirectsToAdmin(): void
+    {
+        $target = new User(2, 'editor@example.org', 'editor');
+        $target->setName('Editor User');
+        $service = $this->createMock(ImpersonationService::class);
+        $service->method('isCsrfTokenValid')->willReturn(true);
+        $service->expects($this->once())->method('startImpersonation')
+            ->with($this->identicalTo($target), 'unknown');
+
+        $controller = $this->controller($service, $target);
+        $controller->request->post = ['csrf' => 'token', 'target_user_id' => '2'];
+
+        $this->assertSame('admin', $controller->startAction());
+        $this->assertSame([['success', 'You are now impersonating Editor User.']], $this->messages);
+    }
+
+    public function testStartFallsBackToEmailForTheSuccessMessage(): void
+    {
+        $target = new User(2, 'editor@example.org', 'editor');
+        $service = $this->createMock(ImpersonationService::class);
+        $service->method('isCsrfTokenValid')->willReturn(true);
+
+        $controller = $this->controller($service, $target);
+        $controller->request->post = ['csrf' => 'token', 'target_user_id' => '2'];
+        $controller->startAction();
+
+        $this->assertSame([['success', 'You are now impersonating editor@example.org.']], $this->messages);
+    }
+
+    public function testStartMapsPermissionAndSessionFailuresToHttpStatus(): void
+    {
+        foreach ([
+            [new PermissionDeniedException('Denied'), 403],
+            [new \RuntimeException('Active'), 409],
+        ] as [$exception, $status]) {
+            $this->messages = [];
+            $service = $this->createMock(ImpersonationService::class);
+            $service->method('isCsrfTokenValid')->willReturn(true);
+            $service->method('startImpersonation')->willThrowException($exception);
+            $controller = $this->controller($service, new User(2, 'a@example.org', 'author'));
+            $controller->request->post = ['csrf' => 'token', 'target_user_id' => '2'];
+
+            $response = $controller->startAction();
+            $this->assertSame($status, $response->status);
+            $this->assertSame($exception->getMessage(), $response->content);
+            $this->assertSame([['error', $exception->getMessage()]], $this->messages);
+        }
+    }
+
+    public function testStartFallsBackForAnEmptyPermissionDeniedMessage(): void
+    {
+        $service = $this->createMock(ImpersonationService::class);
+        $service->method('isCsrfTokenValid')->willReturn(true);
+        $service->method('startImpersonation')->willThrowException(new PermissionDeniedException(''));
+        $controller = $this->controller($service, new User(2, 'a@example.org', 'author'));
+        $controller->request->post = ['csrf' => 'token', 'target_user_id' => '2'];
+
+        $response = $controller->startAction();
+        $this->assertSame(403, $response->status);
+        $this->assertSame('You are not allowed to impersonate this user.', $response->content);
+        $this->assertSame([['error', 'You are not allowed to impersonate this user.']], $this->messages);
+    }
+
+    public function testEndMapsFailuresToHttpStatus(): void
+    {
+        foreach ([
+            [new PermissionDeniedException('Denied'), 403, 'Denied'],
+            [new \RuntimeException('Gone'), 500, 'Gone'],
+            [new PermissionDeniedException(''), 403, 'No impersonation session is active.'],
+        ] as [$exception, $status, $message]) {
+            $this->messages = [];
+            $service = $this->createMock(ImpersonationService::class);
+            $service->method('isCsrfTokenValid')->willReturn(true);
+            $service->method('endImpersonation')->willThrowException($exception);
+            $controller = $this->controller($service);
+            $controller->request->post = ['csrf' => 'token'];
+
+            $response = $controller->endAction();
+            $this->assertSame($status, $response->status);
+            $this->assertSame($message, $response->content);
+            $this->assertSame([['error', $message]], $this->messages);
+        }
+    }
+
+    public function testSuccessfulEndRestoresSessionAndRedirectsToUserBrowse(): void
+    {
+        $service = $this->createMock(ImpersonationService::class);
+        $service->method('isCsrfTokenValid')->willReturn(true);
+        $service->expects($this->once())->method('endImpersonation')->with('unknown');
+        $controller = $this->controller($service);
+        $controller->request->post = ['csrf' => 'token'];
+
+        $this->assertSame('admin/user', $controller->endAction());
+        $this->assertSame(
+            [['success', 'Impersonation ended. You have been restored as administrator.']],
+            $this->messages
+        );
+    }
+
+    public function testStartPassesAnIntegerIdentifierToTheEntityManager(): void
+    {
+        $target = new User(2, 'editor@example.org', 'editor');
+        $entityManager = $this->createMock(EntityManagerInterface::class);
+        $entityManager->expects($this->once())->method('find')
+            ->with(User::class, $this->identicalTo(2))
+            ->willReturn($target);
+        $service = $this->createMock(ImpersonationService::class);
+        $service->method('isCsrfTokenValid')->willReturn(true);
+
+        $controller = $this->controller($service, null, $entityManager);
+        $controller->request->post = ['csrf' => 'token', 'target_user_id' => '2'];
+
+        $this->assertSame('admin', $controller->startAction());
+    }
+
+    public function testStartAcceptsTheLowestPositiveIdentifier(): void
+    {
+        $target = new User(1, 'admin@example.org', 'global_admin');
+        $service = $this->createMock(ImpersonationService::class);
+        $service->method('isCsrfTokenValid')->willReturn(true);
+        $service->expects($this->once())->method('startImpersonation')
+            ->with($this->identicalTo($target));
+
+        $controller = $this->controller($service, $target);
+        $controller->request->post = ['csrf' => 'token', 'target_user_id' => '1'];
+
+        $this->assertSame('admin', $controller->startAction());
+    }
+
+    /** @return array<string, array{array<string, string>, string}> */
+    public static function clientAddresses(): array
+    {
+        return [
+            'forwarded list is trimmed and wins' => [
+                ['HTTP_X_FORWARDED_FOR' => ' 192.0.2.9 , 192.0.2.10', 'REMOTE_ADDR' => '10.0.0.1'],
+                '192.0.2.9',
+            ],
+            'single forwarded address' => [
+                ['HTTP_X_FORWARDED_FOR' => '192.0.2.9', 'REMOTE_ADDR' => '10.0.0.1'],
+                '192.0.2.9',
+            ],
+            'remote address fallback' => [
+                ['REMOTE_ADDR' => '10.0.0.1'],
+                '10.0.0.1',
+            ],
+            'unknown address' => [[], 'unknown'],
+        ];
+    }
+
+    /** @dataProvider clientAddresses */
+    public function testStartPassesTheResolvedClientAddress(array $server, string $expected): void
+    {
+        $target = new User(2, 'editor@example.org', 'editor');
+        $service = $this->createMock(ImpersonationService::class);
+        $service->method('isCsrfTokenValid')->willReturn(true);
+        $service->expects($this->once())->method('startImpersonation')
+            ->with($this->identicalTo($target), $expected);
+
+        $controller = $this->controller($service, $target);
+        $controller->request->post = ['csrf' => 'token', 'target_user_id' => '2'];
+        $controller->request->server = $server;
+
+        $this->assertSame('admin', $controller->startAction());
     }
 }
