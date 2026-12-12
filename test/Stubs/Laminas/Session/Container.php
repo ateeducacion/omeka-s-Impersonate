@@ -66,9 +66,23 @@ class Container implements ArrayAccess
         return $this->getNamespace();
     }
 
-    public function setExpirationSeconds($seconds): void
+    public function setExpirationSeconds($seconds, $vars = null): void
     {
-        // No-op for test stub
+        // Record the requested TTL so tests can assert that the framework
+        // configured expiration. Actual expiry is a laminas-session concern and
+        // is not emulated by this stub (laminas-session is not a dependency).
+        $storage = $this->manager->getStorage();
+        $namespace = $storage->offsetGet($this->name);
+        $namespace['__expiration_seconds'] = (int) $seconds;
+        $storage->offsetSet($this->name, $namespace);
+    }
+
+    public function getExpirationSeconds(): ?int
+    {
+        $namespace = $this->getNamespace();
+        return isset($namespace['__expiration_seconds'])
+            ? (int) $namespace['__expiration_seconds']
+            : null;
     }
 
     public function __get(string $name)
