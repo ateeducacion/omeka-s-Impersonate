@@ -2,7 +2,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: Impersonate\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2025-10-02 21:53+0100\n"
+"POT-Creation-Date: 2026-12-12 22:11+0000\n"
 "PO-Revision-Date: 2023-11-15 12:00+0000\n"
 "Last-Translator: Área de Tecnología Educativa <ate@gobiernodecanarias.org>\n"
 "Language-Team: Spanish\n"
@@ -12,54 +12,45 @@ msgstr ""
 "Content-Transfer-Encoding: 8bit\n"
 "Plural-Forms: nplurals=2; plural=(n != 1);\n"
 
-#: Module.php:183
-msgid "Researcher"
-msgstr "Investigador"
-
-#: Module.php:184
-msgid "Author"
-msgstr "Autor"
-
-#: Module.php:185
-msgid "Reviewer"
-msgstr "Revisor"
-
-#: Module.php:186
-msgid "Editor"
-msgstr "Editor"
-
-#: Module.php:187
-msgid "Site Admin"
-msgstr "Administrador del sitio"
-
-#: Module.php:188
-msgid "Global Administrator"
-msgstr "Administrador global"
-
-#: Module.php:193
+#: Module.php:87
 msgid "Minimum role that can impersonate"
 msgstr "Rol mínimo que puede suplantar"
 
-#: Module.php:207
+#: Module.php:101
 msgid "Users with this role or higher can impersonate lower roles."
-msgstr "Los usuarios con este rol o superior pueden suplantar a roles inferiores."
+msgstr ""
+"Los usuarios con este rol o superior pueden suplantar a roles inferiores."
 
-#: Module.php:262
+#: Module.php:111
+msgid "Trusted reverse proxies"
+msgstr "Proxies inversos de confianza"
+
+#: Module.php:119
+msgid ""
+"Comma-separated IP addresses or CIDR ranges of reverse proxies whose X-"
+"Forwarded-For header is trusted. Leave empty to always use the direct "
+"connection address."
+msgstr ""
+"Direcciones IP o rangos CIDR, separados por comas, de los proxies inversos "
+"en los que se confía para la cabecera X-Forwarded-For. Déjalo vacío para "
+"usar siempre la dirección de la conexión directa."
+
+#: Module.php:181
 msgid "switch to"
 msgstr "cambiar a"
 
+#: view/omeka/admin/user/browse-actions.phtml:33
 #: view/omeka/admin/user/browse-actions.phtml:34
-#: view/omeka/admin/user/browse-actions.phtml:35
 msgid "View"
 msgstr "Ver"
 
+#: view/omeka/admin/user/browse-actions.phtml:39
 #: view/omeka/admin/user/browse-actions.phtml:40
-#: view/omeka/admin/user/browse-actions.phtml:41
 msgid "Edit"
 msgstr "Editar"
 
+#: view/omeka/admin/user/browse-actions.phtml:46
 #: view/omeka/admin/user/browse-actions.phtml:47
-#: view/omeka/admin/user/browse-actions.phtml:48
 msgid "Delete"
 msgstr "Eliminar"
 
@@ -88,44 +79,68 @@ msgstr "Estás suplantando a"
 msgid "Original admin: %s"
 msgstr "Administrador original: %s"
 
-#: view/impersonate/admin/impersonation/banner.phtml:63
-#: view/impersonate/admin/impersonation/banner.phtml:64
+#: view/impersonate/admin/impersonation/banner.phtml:65
+#: view/impersonate/admin/impersonation/banner.phtml:66
 msgid "Return to admin"
 msgstr "Volver al administrador"
 
-#: src/Controller/ImpersonationController.php:39
-#: src/Controller/ImpersonationController.php:84
+#: src/Controller/ImpersonationController.php:45
+#: src/Controller/ImpersonationController.php:95
 msgid "Invalid CSRF token."
 msgstr "Token CSRF no válido."
 
-#: src/Controller/ImpersonationController.php:46
+#: src/Controller/ImpersonationController.php:52
 msgid "A valid target user id is required."
 msgstr "Se requiere un identificador de usuario de destino válido."
 
-#: src/Controller/ImpersonationController.php:54
+#: src/Controller/ImpersonationController.php:60
 msgid "The requested user was not found."
 msgstr "No se encontró el usuario solicitado."
 
-#: src/Controller/ImpersonationController.php:61
+#: src/Controller/ImpersonationController.php:67
 msgid "You are not allowed to impersonate this user."
 msgstr "No tienes permiso para suplantar a este usuario."
 
-#: src/Controller/ImpersonationController.php:70
+#: src/Controller/ImpersonationController.php:76
 #, php-format
 msgid "You are now impersonating %s."
 msgstr "Ahora estás suplantando a %s."
 
-#: src/Controller/ImpersonationController.php:90
+#: src/Controller/ImpersonationController.php:101
 msgid "No impersonation session is active."
 msgstr "No hay una sesión de suplantación activa."
 
-#: src/Controller/ImpersonationController.php:99
+#: src/Controller/ImpersonationController.php:110
 msgid "Impersonation ended. You have been restored as administrator."
 msgstr "Suplantación finalizada. Has sido restaurado como administrador."
 
-#: src/Controller/ImpersonationController.php:146
+#: src/Controller/ImpersonationController.php:147
 msgid "Method not allowed."
 msgstr "Método no permitido."
+
+#: src/Permissions/RoleHierarchy.php:78
+msgid "Researcher"
+msgstr "Investigador"
+
+#: src/Permissions/RoleHierarchy.php:79
+msgid "Author"
+msgstr "Autor"
+
+#: src/Permissions/RoleHierarchy.php:80
+msgid "Reviewer"
+msgstr "Revisor"
+
+#: src/Permissions/RoleHierarchy.php:81
+msgid "Editor"
+msgstr "Editor"
+
+#: src/Permissions/RoleHierarchy.php:82
+msgid "Site Admin"
+msgstr "Administrador del sitio"
+
+#: src/Permissions/RoleHierarchy.php:83
+msgid "Global Administrator"
+msgstr "Administrador global"
 
 #~ msgid "Use mouse to rotate, zoom and pan"
 #~ msgstr "Usa el ratón para rotar, hacer zoom y desplazar"

@@ -8,63 +8,50 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PACKAGE VERSION\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2025-10-02 21:53+0100\n"
+"POT-Creation-Date: 2026-12-12 22:24+0000\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
 "Language: \n"
 "MIME-Version: 1.0\n"
-"Content-Type: text/plain; charset=CHARSET\n"
+"Content-Type: text/plain; charset=UTF-8\n"
 "Content-Transfer-Encoding: 8bit\n"
 
-#: Module.php:183
-msgid "Researcher"
-msgstr ""
-
-#: Module.php:184
-msgid "Author"
-msgstr ""
-
-#: Module.php:185
-msgid "Reviewer"
-msgstr ""
-
-#: Module.php:186
-msgid "Editor"
-msgstr ""
-
-#: Module.php:187
-msgid "Site Admin"
-msgstr ""
-
-#: Module.php:188
-msgid "Global Administrator"
-msgstr ""
-
-#: Module.php:193
+#: Module.php:87
 msgid "Minimum role that can impersonate"
 msgstr ""
 
-#: Module.php:207
+#: Module.php:101
 msgid "Users with this role or higher can impersonate lower roles."
 msgstr ""
 
-#: Module.php:262
+#: Module.php:111
+msgid "Trusted reverse proxies"
+msgstr ""
+
+#: Module.php:119
+msgid ""
+"Comma-separated IP addresses or CIDR ranges of reverse proxies whose X-"
+"Forwarded-For header is trusted. Leave empty to always use the direct "
+"connection address."
+msgstr ""
+
+#: Module.php:181
 msgid "switch to"
 msgstr ""
 
+#: view/omeka/admin/user/browse-actions.phtml:33
 #: view/omeka/admin/user/browse-actions.phtml:34
-#: view/omeka/admin/user/browse-actions.phtml:35
 msgid "View"
 msgstr ""
 
+#: view/omeka/admin/user/browse-actions.phtml:39
 #: view/omeka/admin/user/browse-actions.phtml:40
-#: view/omeka/admin/user/browse-actions.phtml:41
 msgid "Edit"
 msgstr ""
 
+#: view/omeka/admin/user/browse-actions.phtml:46
 #: view/omeka/admin/user/browse-actions.phtml:47
-#: view/omeka/admin/user/browse-actions.phtml:48
 msgid "Delete"
 msgstr ""
 
@@ -93,41 +80,65 @@ msgstr ""
 msgid "Original admin: %s"
 msgstr ""
 
-#: view/impersonate/admin/impersonation/banner.phtml:63
-#: view/impersonate/admin/impersonation/banner.phtml:64
+#: view/impersonate/admin/impersonation/banner.phtml:65
+#: view/impersonate/admin/impersonation/banner.phtml:66
 msgid "Return to admin"
 msgstr ""
 
-#: src/Controller/ImpersonationController.php:39
-#: src/Controller/ImpersonationController.php:84
+#: src/Controller/ImpersonationController.php:45
+#: src/Controller/ImpersonationController.php:95
 msgid "Invalid CSRF token."
 msgstr ""
 
-#: src/Controller/ImpersonationController.php:46
+#: src/Controller/ImpersonationController.php:52
 msgid "A valid target user id is required."
 msgstr ""
 
-#: src/Controller/ImpersonationController.php:54
+#: src/Controller/ImpersonationController.php:60
 msgid "The requested user was not found."
 msgstr ""
 
-#: src/Controller/ImpersonationController.php:61
+#: src/Controller/ImpersonationController.php:67
 msgid "You are not allowed to impersonate this user."
 msgstr ""
 
-#: src/Controller/ImpersonationController.php:70
+#: src/Controller/ImpersonationController.php:76
 #, php-format
 msgid "You are now impersonating %s."
 msgstr ""
 
-#: src/Controller/ImpersonationController.php:90
+#: src/Controller/ImpersonationController.php:101
 msgid "No impersonation session is active."
 msgstr ""
 
-#: src/Controller/ImpersonationController.php:99
+#: src/Controller/ImpersonationController.php:110
 msgid "Impersonation ended. You have been restored as administrator."
 msgstr ""
 
-#: src/Controller/ImpersonationController.php:146
+#: src/Controller/ImpersonationController.php:147
 msgid "Method not allowed."
+msgstr ""
+
+#: src/Permissions/RoleHierarchy.php:78
+msgid "Researcher"
+msgstr ""
+
+#: src/Permissions/RoleHierarchy.php:79
+msgid "Author"
+msgstr ""
+
+#: src/Permissions/RoleHierarchy.php:80
+msgid "Reviewer"
+msgstr ""
+
+#: src/Permissions/RoleHierarchy.php:81
+msgid "Editor"
+msgstr ""
+
+#: src/Permissions/RoleHierarchy.php:82
+msgid "Site Admin"
+msgstr ""
+
+#: src/Permissions/RoleHierarchy.php:83
+msgid "Global Administrator"
 msgstr ""

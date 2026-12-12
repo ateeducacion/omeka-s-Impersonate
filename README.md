@@ -22,11 +22,36 @@ Impersonate lets trusted staff sign in as another user to reproduce issues or pr
 
 ## What it does
 
-- Adds a quick “switch to” link next to usernames on Admin → Users (and an icon in row actions).
-- Supports a GET shortcut on any admin URL: append `?login_as=<userId>`.
-- Shows a sticky banner at the very top with a “Return to admin” link.
-- Blocks self‑impersonation and only allows switching to strictly lower roles.
-- Settings: choose the minimum role that can impersonate (default: Global Administrator).
+- Adds a quick “switch to” control next to usernames on Admin → Users (and an “Impersonate” action in row actions). Both submit a POST form protected by a CSRF token.
+- Shows a sticky banner at the very top with a POST “Return to admin” control on every page while impersonating.
+- Blocks self‑impersonation, unknown roles, and switching to equal or higher roles.
+- Regenerates the session ID when impersonation starts and ends.
+- Settings: choose the minimum role that can impersonate (default: Global Administrator) and optionally trust reverse proxies.
+
+## Security model
+
+- **POST + CSRF only.** Every identity change goes through `ImpersonationController` with
+  `POST` and a distinct CSRF token for starting and ending. The former
+  `?login_as=<id>` GET shortcut was removed; other HTTP methods receive `405`
+  with `Allow: POST`.
+- **Fail-closed roles.** Roles not known to the module cannot start or be
+  impersonated. A missing, empty, non-string or unknown configured minimum role
+  falls back to `global_admin`.
+- **Authoritative restoration.** The original administrator is looked up by user
+  id in the database, never restored from a role string stored in the session.
+  If the original account was deleted or deactivated, the impersonation session
+  is discarded and the user must sign in again.
+- **Nested sessions are rejected.** A rejected attempt leaves the authenticated
+  identity and both original/impersonated session records untouched.
+- **Audit logging.** Structured events are sent to Omeka's PSR-3 logger
+  (`Omeka\PsrLogger`) and end up in Omeka's application log (by default
+  `logs/application.log`; enable `logger.log` in Omeka's configuration to persist
+  them). Events include start, end, authorization failures, nested attempts,
+  restoration failures and rejected CSRF requests. Tokens, session IDs,
+  passwords, cookies, authorization headers and request payloads are never
+  logged.
+- **Client IP trust.** `REMOTE_ADDR` is always the default. `X-Forwarded-For` is
+  only read when the direct peer matches the configured trusted proxy list.
 
 ## Install
 
@@ -35,13 +60,30 @@ Impersonate lets trusted staff sign in as another user to reproduce issues or pr
 
 ## Settings
 
-- Minimum role that can impersonate: users with this role or higher can impersonate lower roles.
+- **Minimum role that can impersonate:** users with this role or higher can impersonate lower roles.
+- **Trusted reverse proxies:** comma-separated IPv4/IPv6 addresses or CIDR ranges.
+  Leave empty (the default) unless the site runs behind a reverse proxy you
+  control. Forwarded headers are ignored from untrusted peers.
 
 ## Usage
 
-- From Admin → Users, click “· switch to” next to a user (non‑admin roles only).
-- Or use `/admin/anything?login_as=<id>` to switch directly.
-- A banner appears at the very top; click “Return to admin” to revert.
+- From Admin → Users, click “· switch to” next to a user or use the
+  “Impersonate” action. Both post securely with a CSRF token.
+- A banner appears at the very top on every page; click “Return to admin” to
+  revert. The return form also works when the impersonated role has no access to
+  the admin interface.
+- `/impersonate/start` and `/impersonate/end` are POST-only admin-flagged
+  endpoints, so they keep Omeka's admin authentication and layout.
+
+## Upgrading from 1.x
+
+- The `?login_as=<id>` shortcut and the `/admin/impersonate/*` routes were
+  removed. Use the secure controls on Admin → Users, or POST to
+  `/impersonate/start` and `/impersonate/end` with the matching CSRF token.
+- The return control is now a POST form and is available on every page while
+  impersonating, including public pages.
+- Existing `impersonate_min_role` settings with an unknown value are treated as
+  `global_admin`.
 
 ## Playground demo data
 
@@ -55,7 +97,9 @@ The bundled [`blueprint.json`](./blueprint.json) is prepared for browser-based t
 ## Permissions & compatibility
 
 - Registers resource `impersonate` with privilege `manage_impersonation`.
-- Default allowed role: `global_admin` (configurable via Settings above).
+- The start route is allowed for the configured minimum role and above; the end
+  route is allowed for any role so an impersonated user can always return.
+- Omeka S 4.x and PHP 8.3, 8.4 and 8.5.
 
 ## Local Development with Docker
 
