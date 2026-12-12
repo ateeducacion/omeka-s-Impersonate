@@ -8,6 +8,14 @@ class PhpRenderer
 {
     public $calls = [];
     public $content = 'Content';
+    public $urlPrefix = '';
+
+    public function url($route, $params = [], $options = [])
+    {
+        $this->calls[] = ['url', [$route, $params, $options]];
+        return $this->urlPrefix . '/' . $route;
+    }
+
     public function __call($name, $args)
     {
         $this->calls[] = [$name, $args];

@@ -19,41 +19,19 @@ use PHPUnit\Framework\TestCase;
 
 final class ModuleTest extends TestCase
 {
-    private function event(
-        ImpersonationService $service,
-        ?User $target = null,
-        string $route = 'admin/user',
-        array $query = ['login_as' => '2'],
-        string $path = '/omeka/admin/user',
-        string $method = 'GET'
-    ): MvcEvent {
-        $entityManager = $this->createMock(EntityManagerInterface::class);
-        $entityManager->method('find')->willReturn($target);
-        $services = new ServiceManager(['services' => [
-            ImpersonationService::class => $service,
-            'Omeka\EntityManager' => $entityManager,
-        ]]);
-        $request = new Request();
-        $request->query = $query;
-        $request->path = $path;
-        $request->method = $method;
+    private function mvcEvent(ServiceManager $services, ?string $route = 'admin/user'): MvcEvent
+    {
         $event = new MvcEvent();
-        $event->application = new class ($services, $request) {
+        $event->application = new class ($services) {
             private $services;
-            public $request;
             public $calls = [];
-            public function __construct($services, $request)
+            public function __construct($services)
             {
                 $this->services = $services;
-                $this->request = $request;
             }
             public function getServiceManager()
             {
                 return $this->services;
-            }
-            public function getRequest()
-            {
-                return $this->request;
             }
             public function getEventManager()
             {
@@ -64,13 +42,7 @@ final class ModuleTest extends TestCase
                 $this->calls[] = $args;
             }
         };
-        $event->routeMatch = $this->routeMatch($route);
-        return $event;
-    }
-
-    private function routeMatch(string $route)
-    {
-        return new class ($route) {
+        $event->routeMatch = $route === null ? null : new class ($route) {
             private $route;
             public function __construct($route)
             {
@@ -81,266 +53,33 @@ final class ModuleTest extends TestCase
                 return $this->route;
             }
         };
+        return $event;
     }
 
-    public function testLoginAsStartsSessionAndPreservesInstallationPrefix(): void
+    private function application(ServiceManager $services, MvcEvent $event): ServiceManager
     {
-        $service = $this->createMock(ImpersonationService::class);
-        $service->method('currentUserCanManage')->willReturn(true);
-        $service->method('canImpersonate')->willReturn(true);
-        $target = new User(2, 'a@example.org', 'author');
-        $service->expects($this->once())->method('startImpersonation')->with($target, '192.0.2.1');
-        $event = $this->event($service, $target);
-        $event->application->request->server = ['HTTP_X_FORWARDED_FOR' => '192.0.2.1, 192.0.2.2'];
-        (new Module())->handleLoginAsParam($event);
-        $this->assertSame(302, $event->response->status);
-        $this->assertSame('/omeka/admin', $event->response->headers['Location']);
-        $this->assertTrue($event->stopped);
-    }
-
-    public function testLoginAsIgnoresIneligibleRequests(): void
-    {
-        $cases = ['no-route', 'public', 'missing', 'invalid', 'denied',
-            'active', 'missing-user', 'equal-role', 'failure'];
-        foreach ($cases as $case) {
-            $service = $this->createMock(ImpersonationService::class);
-            $service->method('currentUserCanManage')->willReturn($case !== 'denied');
-            $service->method('isImpersonating')->willReturn($case === 'active');
-            $service->method('canImpersonate')->willReturn($case !== 'equal-role');
-            if ($case === 'failure') {
-                $service->method('startImpersonation')->willThrowException(new \RuntimeException('Failure'));
-            } else {
-                $service->expects($this->never())->method('startImpersonation');
-            }
-            $target = $case === 'missing-user' ? null : new User(2, 'a@example.org', 'author');
-            $event = $this->event($service, $target, $case === 'public' ? 'site' : 'admin');
-            if ($case === 'no-route') {
-                $event->routeMatch = null;
-            }
-            if ($case === 'missing') {
-                $event->application->request->query = [];
-            }
-            if ($case === 'invalid') {
-                $event->application->request->query = ['login_as' => '-1'];
-            }
-            (new Module())->handleLoginAsParam($event);
-            $this->assertFalse($event->stopped, $case);
-            $this->assertNull($event->response, $case);
-        }
-    }
-
-    public function testLoginAsRequiresAPositiveIdentifier(): void
-    {
-        $target = new User(2, 'target@example.org', 'author');
-
-        $rejected = $this->createMock(ImpersonationService::class);
-        $rejected->method('currentUserCanManage')->willReturn(true);
-        $rejected->method('canImpersonate')->willReturn(true);
-        $rejected->expects($this->never())->method('startImpersonation');
-        (new Module())->handleLoginAsParam($this->event($rejected, $target, 'admin', ['login_as' => '0']));
-
-        $accepted = $this->createMock(ImpersonationService::class);
-        $accepted->method('currentUserCanManage')->willReturn(true);
-        $accepted->method('canImpersonate')->willReturn(true);
-        $accepted->expects($this->once())->method('startImpersonation')->with($target, '192.0.2.1');
-        $event = $this->event($accepted, $target, 'admin', ['login_as' => '1']);
-        $event->application->request->server = ['REMOTE_ADDR' => '192.0.2.1'];
-        (new Module())->handleLoginAsParam($event);
-        $this->assertSame(302, $event->response->status);
-    }
-
-    /** @return array<string, array{string}> */
-    public static function nonPostMethods(): array
-    {
-        return [
-            'GET' => ['GET'],
-            'HEAD' => ['HEAD'],
-            'PUT' => ['PUT'],
-            'PATCH' => ['PATCH'],
-            'DELETE' => ['DELETE'],
-        ];
-    }
-
-    /** @return array<string, array{string}> */
-    public static function allMethods(): array
-    {
-        return self::nonPostMethods() + ['POST' => ['POST']];
-    }
-
-    /**
-     * SECURITY: the end shortcut is guarded by !isPost(), not by an explicit GET
-     * check, so HEAD, PUT, PATCH and DELETE also end the impersonation without a
-     * CSRF token. This documents current behavior; a separate fix must require
-     * POST plus CSRF validation for every state-changing operation.
-     *
-     * @dataProvider nonPostMethods
-     * @group security
-     */
-    public function testEndShortcutCurrentlyAcceptsEveryNonPostMethod(string $method): void
-    {
-        $service = $this->createMock(ImpersonationService::class);
-        $service->method('isImpersonating')->willReturn(true);
-        $service->expects($this->once())->method('endImpersonation')->with('192.0.2.3');
-
-        $event = $this->event($service, null, 'admin', [], '/omeka/admin/impersonate/end', $method);
-        $event->application->request->server = ['REMOTE_ADDR' => '192.0.2.3'];
-        (new Module())->handleLoginAsParam($event);
-
-        $this->assertSame(302, $event->response->status);
-        $this->assertSame('/omeka/admin', $event->response->headers['Location']);
-        $this->assertTrue($event->stopped);
-    }
-
-    public function testEndShortcutDoesNotHandlePost(): void
-    {
-        $service = $this->createMock(ImpersonationService::class);
-        $service->method('isImpersonating')->willReturn(true);
-        $service->expects($this->never())->method('endImpersonation');
-
-        $event = $this->event($service, null, 'admin', [], '/omeka/admin/impersonate/end', 'POST');
-        (new Module())->handleLoginAsParam($event);
-
-        $this->assertNull($event->response);
-        $this->assertFalse($event->stopped);
-    }
-
-    /**
-     * SECURITY: the login_as shortcut has no HTTP method check and no CSRF
-     * token, so every method, including POST, starts an impersonation. This
-     * documents current behavior pending a POST + CSRF-only production fix.
-     *
-     * @dataProvider allMethods
-     * @group security
-     */
-    public function testLoginAsShortcutCurrentlyStartsImpersonationForEveryMethod(string $method): void
-    {
-        $target = new User(2, 'target@example.org', 'author');
-        $service = $this->createMock(ImpersonationService::class);
-        $service->method('currentUserCanManage')->willReturn(true);
-        $service->method('canImpersonate')->willReturn(true);
-        $service->expects($this->once())->method('startImpersonation')->with($target, '192.0.2.1');
-
-        $event = $this->event($service, $target, 'admin', ['login_as' => '2'], '/omeka/admin/user', $method);
-        $event->application->request->server = ['REMOTE_ADDR' => '192.0.2.1'];
-        (new Module())->handleLoginAsParam($event);
-
-        $this->assertSame(302, $event->response->status);
-        $this->assertSame('/omeka/admin', $event->response->headers['Location']);
-        $this->assertTrue($event->stopped);
-    }
-
-    /** @return array<string, array{string, bool}> */
-    public static function endPaths(): array
-    {
-        return [
-            'exact path' => ['/omeka/admin/impersonate/end', true],
-            'trailing slash' => ['/omeka/admin/impersonate/end/', true],
-            'nested path' => ['/omeka/admin/impersonate/end/extra', false],
-        ];
-    }
-
-    /** @dataProvider endPaths */
-    public function testEndShortcutMatchesOnlyTheExactPath(string $path, bool $expected): void
-    {
-        $service = $this->createMock(ImpersonationService::class);
-        $service->method('isImpersonating')->willReturn(true);
-        $service->expects($expected ? $this->once() : $this->never())->method('endImpersonation');
-
-        $event = $this->event($service, null, 'admin', [], $path);
-        (new Module())->handleLoginAsParam($event);
-
-        if ($expected) {
-            $this->assertSame(302, $event->response->status);
-            $this->assertTrue($event->stopped);
-        } else {
-            $this->assertNull($event->response);
-            $this->assertFalse($event->stopped);
-        }
-    }
-
-    public function testEndShortcutDoesNotContinueIntoTheLoginAsFlow(): void
-    {
-        $target = new User(2, 'target@example.org', 'author');
-        $service = $this->createMock(ImpersonationService::class);
-        $service->method('isImpersonating')->willReturnOnConsecutiveCalls(true, false);
-        $service->method('currentUserCanManage')->willReturn(true);
-        $service->method('canImpersonate')->willReturn(true);
-        $service->expects($this->once())->method('endImpersonation');
-        $service->expects($this->never())->method('startImpersonation');
-
-        $event = $this->event($service, $target, 'admin', ['login_as' => '2'], '/omeka/admin/impersonate/end');
-        (new Module())->handleLoginAsParam($event);
-
-        $this->assertSame(302, $event->response->status);
-        $this->assertTrue($event->stopped);
-    }
-
-    public function testEndShortcutTreatsARequestWithoutIsPostAsGet(): void
-    {
-        $service = $this->createMock(ImpersonationService::class);
-        $service->method('isImpersonating')->willReturn(true);
-        $service->expects($this->once())->method('endImpersonation')->with('unknown');
-
-        $event = $this->event($service, null, 'admin', [], '/omeka/admin/impersonate/end');
-        $event->application->request = new class {
-            public $query = [];
-            public function getQuery($key, $default = null)
+        $services->setService('Application', new class ($event) {
+            private $event;
+            public function __construct($event)
             {
-                return $this->query[$key] ?? $default;
+                $this->event = $event;
             }
-            public function getUri()
+            public function getMvcEvent()
             {
-                return $this;
+                return $this->event;
             }
-            public function getPath()
-            {
-                return '/omeka/admin/impersonate/end';
-            }
-        };
-        (new Module())->handleLoginAsParam($event);
-
-        $this->assertSame(302, $event->response->status);
-        $this->assertTrue($event->stopped);
+        });
+        return $services;
     }
 
-    public function testForwardedAddressIsTrimmedAndTheFirstEntryWins(): void
+    public function testBootstrapRegistersTheAclResourceAndKeepsNoRequestListeners(): void
     {
-        $target = new User(2, 'target@example.org', 'author');
-        $service = $this->createMock(ImpersonationService::class);
-        $service->method('currentUserCanManage')->willReturn(true);
-        $service->method('canImpersonate')->willReturn(true);
-        $service->expects($this->once())->method('startImpersonation')->with($target, '192.0.2.9');
-
-        $event = $this->event($service, $target);
-        $event->application->request->server = [
-            'HTTP_X_FORWARDED_FOR' => ' 192.0.2.9 , 192.0.2.10',
-            'REMOTE_ADDR' => '10.0.0.1',
-        ];
-        (new Module())->handleLoginAsParam($event);
-    }
-
-    public function testSingleForwardedAddressDoesNotFallBackToRemoteAddr(): void
-    {
-        $target = new User(2, 'target@example.org', 'author');
-        $service = $this->createMock(ImpersonationService::class);
-        $service->method('currentUserCanManage')->willReturn(true);
-        $service->method('canImpersonate')->willReturn(true);
-        $service->expects($this->once())->method('startImpersonation')->with($target, '192.0.2.9');
-
-        $event = $this->event($service, $target);
-        $event->application->request->server = [
-            'HTTP_X_FORWARDED_FOR' => '192.0.2.9',
-            'REMOTE_ADDR' => '10.0.0.1',
-        ];
-        (new Module())->handleLoginAsParam($event);
-    }
-
-    public function testBootstrapRegistersResourceAndBothRequestListenersAtPriority100(): void
-    {
-        $event = $this->event($this->createMock(ImpersonationService::class));
+        $settings = new Settings();
+        $settings->set('impersonate_min_role', 'editor');
         $acl = new class {
             public $resource;
             public $added = 0;
+            public $allowed = [];
             public function hasResource($resource)
             {
                 return false;
@@ -350,31 +89,153 @@ final class ModuleTest extends TestCase
                 $this->resource = $resource;
                 $this->added++;
             }
+            public function allow($role, $resource, $privilege)
+            {
+                $this->allowed[] = [$role, $resource, $privilege];
+            }
         };
-        $event->application->getServiceManager()->setService('Omeka\Acl', $acl);
+        $services = new ServiceManager(['services' => [
+            'Omeka\Acl' => $acl,
+            'Omeka\Settings' => $settings,
+        ]]);
+        $event = $this->mvcEvent($services);
 
         $module = new Module();
         $module->onBootstrap($event);
 
         $this->assertSame('impersonate', $acl->resource);
         $this->assertSame(1, $acl->added);
-        $calls = $event->application->calls;
-        $this->assertCount(2, $calls);
-        $this->assertSame('route', $calls[0][0]);
-        $this->assertSame('dispatch', $calls[1][0]);
-        foreach ($calls as $call) {
-            $this->assertSame([$module, 'handleLoginAsParam'], $call[1]);
-            $this->assertSame(100, $call[2]);
-        }
-        $this->assertSame($event->application->getServiceManager(), $module->getServiceLocator());
+        $this->assertSame($services, $module->getServiceLocator());
+        $this->assertSame([], $event->application->calls, 'GET shortcut listeners must be gone');
 
+        $startRoles = [];
+        $endRoles = [];
+        foreach ($acl->allowed as [$role, $resource, $privilege]) {
+            $this->assertSame(\Impersonate\Controller\ImpersonationController::class, $resource);
+            if ($privilege === 'start') {
+                $startRoles[] = $role;
+            } elseif ($privilege === 'end') {
+                $endRoles[] = $role;
+            }
+        }
+        foreach (['editor', 'site_admin', 'global_admin', 'super'] as $role) {
+            $this->assertContains($role, $startRoles);
+        }
+        foreach (['researcher', 'author', 'reviewer'] as $role) {
+            $this->assertNotContains($role, $startRoles);
+        }
+        $this->assertSame(
+            [null],
+            $endRoles,
+            'every authenticated role can end an impersonation'
+        );
+    }
+
+    public function testBootstrapExistingResourceIsNotAddedAgain(): void
+    {
+        $acl = new class {
+            public $added = 0;
+            public function hasResource($resource)
+            {
+                return true;
+            }
+            public function addResource($resource)
+            {
+                $this->added++;
+            }
+            public function allow($role, $resource, $privilege)
+            {
+            }
+        };
+        $services = new ServiceManager(['services' => ['Omeka\Acl' => $acl]]);
+        (new Module())->onBootstrap($this->mvcEvent($services));
+
+        $this->assertSame(0, $acl->added);
+    }
+
+    public function testBootstrapSkipsRolesNotRegisteredInTheAcl(): void
+    {
+        $acl = new class {
+            public $allowed = [];
+            public function hasResource($resource)
+            {
+                return true;
+            }
+            public function hasRole($role)
+            {
+                return $role !== 'super';
+            }
+            public function allow($role, $resource, $privilege)
+            {
+                $this->allowed[] = [$role, $privilege];
+            }
+        };
+        $settings = new Settings();
+        $settings->set('impersonate_min_role', 'global_admin');
+        $services = new ServiceManager(['services' => [
+            'Omeka\Acl' => $acl,
+            'Omeka\Settings' => $settings,
+        ]]);
+
+        (new Module())->onBootstrap($this->mvcEvent($services));
+
+        $this->assertNotContains('super', array_column($acl->allowed, 0));
+        $this->assertContains(['global_admin', 'start'], $acl->allowed);
+        $this->assertContains([null, 'end'], $acl->allowed);
+    }
+
+    /** @return array<string, array{mixed}> */
+    public static function invalidMinimumRoles(): array
+    {
+        return [
+            'missing' => [null],
+            'empty' => [''],
+            'non-string' => [123],
+            'unknown' => ['not-a-role'],
+            'non-configurable' => ['super'],
+        ];
+    }
+
+    /** @dataProvider invalidMinimumRoles */
+    public function testBootstrapFallsBackToGlobalAdminForInvalidMinimumRole($configured): void
+    {
+        $settings = new Settings();
+        if ($configured !== null) {
+            $settings->set('impersonate_min_role', $configured);
+        }
+        $acl = new class {
+            public $allowed = [];
+            public function hasResource($resource)
+            {
+                return true;
+            }
+            public function allow($role, $resource, $privilege)
+            {
+                $this->allowed[] = [$role, $privilege];
+            }
+        };
+        $services = new ServiceManager(['services' => [
+            'Omeka\Acl' => $acl,
+            'Omeka\Settings' => $settings,
+        ]]);
+        (new Module())->onBootstrap($this->mvcEvent($services));
+
+        $startRoles = array_column(array_filter($acl->allowed, function ($rule) {
+            return $rule[1] === 'start';
+        }), 0);
+        $this->assertSame(['global_admin', 'super'], array_values($startRoles));
+    }
+
+    public function testLayoutListenerUsesTheModuleCallback(): void
+    {
+        $module = new Module();
         $events = $this->createMock(SharedEventManagerInterface::class);
         $events->expects($this->once())->method('attach')
             ->with('*', 'view.layout', [$module, 'injectImpersonationBanner']);
         $module->attachListeners($events);
     }
 
-    public function testConfigurationDefaultsRenderingAndRoleValidation(): void
+    public function testConfigurationDefaultsRenderingAndValidation(): void
     {
         $settings = new Settings();
         $services = new ServiceManager(['services' => ['Omeka\Settings' => $settings]]);
@@ -383,34 +244,52 @@ final class ModuleTest extends TestCase
 
         $module->install($services);
         $this->assertSame('global_admin', $settings->get('impersonate_min_role'));
+        $this->assertSame('', $settings->get('impersonate_trusted_proxies'));
 
         $settings->set('impersonate_min_role', 'editor');
+        $settings->set('impersonate_trusted_proxies', '192.0.2.1');
         $module->install($services);
-        $this->assertSame('editor', $settings->get('impersonate_min_role'), 'install must not overwrite a value');
+        $this->assertSame('editor', $settings->get('impersonate_min_role'));
+        $this->assertSame('192.0.2.1', $settings->get('impersonate_trusted_proxies'));
 
         $html = $module->getConfigForm(new PhpRenderer());
         $this->assertStringContainsString('value="editor" selected', $html);
         $this->assertStringContainsString('value="researcher"', $html);
+        $this->assertStringContainsString('value="192.0.2.1"', $html);
+        $this->assertStringContainsString('name="impersonate[trusted_proxies]"', $html);
 
         $controller = new class extends \Laminas\Mvc\Controller\AbstractController {
         };
         $controller->request = new Request();
         foreach ([
-            ['author' => 'author'],
-            ['researcher' => 'researcher'],
-            ['invalid' => 'global_admin'],
-            ['' => 'global_admin'],
-        ] as $post) {
-            $controller->request->post = ['impersonate' => ['min_role' => array_key_first($post)]];
+            ['author', ''],
+            ['researcher', ' 10.0.0.0/8 , 2001:db8::/32 '],
+            ['invalid', 'not-an-ip'],
+            ['', '192.0.2.1, not-an-ip'],
+        ] as [$role, $trusted]) {
+            $controller->request->post = [
+                'impersonate' => ['min_role' => $role, 'trusted_proxies' => $trusted],
+            ];
             $module->handleConfigForm($controller);
-            $this->assertSame(reset($post), $settings->get('impersonate_min_role'));
+            $expectedRole = in_array($role, ['author', 'researcher'], true) ? $role : 'global_admin';
+            $this->assertSame($expectedRole, $settings->get('impersonate_min_role'));
         }
+        $this->assertSame(
+            '192.0.2.1',
+            $settings->get('impersonate_trusted_proxies'),
+            'invalid proxy entries are dropped'
+        );
 
         $controller->request->post = [];
         $module->handleConfigForm($controller);
         $this->assertSame('global_admin', $settings->get('impersonate_min_role'));
+        $this->assertSame('', $settings->get('impersonate_trusted_proxies'));
 
         $settings->set('impersonate_min_role', 'editor');
+        $controller->request->post = 'not-an-array';
+        $module->handleConfigForm($controller);
+        $this->assertSame('editor', $settings->get('impersonate_min_role'));
+
         $controller->request = new \stdClass();
         $module->handleConfigForm($controller);
         $this->assertSame('editor', $settings->get('impersonate_min_role'));
@@ -418,157 +297,129 @@ final class ModuleTest extends TestCase
         $this->assertIsArray($module->getConfig());
     }
 
-    public function testBannerAndSwitchControlsRenderOnlyOnAdminRoutes(): void
+    public function testUninstallIsPublicAndHasNothingToRollBack(): void
+    {
+        $module = new Module();
+        $module->uninstall(new ServiceManager());
+        $this->addToAssertionCount(1);
+    }
+
+    public function testSwitchControlsAreOnlyRenderedOnAdminRoutes(): void
     {
         $service = $this->createMock(ImpersonationService::class);
         $service->method('currentUserCanManage')->willReturn(true);
-        $service->method('isImpersonating')->willReturn(true);
-        $service->expects($this->once())->method('getCsrfToken')
-            ->with(ImpersonationService::CSRF_END)
-            ->willReturn('end-csrf');
-        $target = new User(2, 'target@example.org', 'editor');
-        $target->setName('Target User');
-        $admin = new User(1, 'admin@example.org', 'global_admin');
-        $admin->setName('Admin User');
-        $service->method('getImpersonatedUser')->willReturn($target);
-        $service->method('getOriginalAdmin')->willReturn($admin);
+        $service->method('isImpersonating')->willReturn(false);
+        $service->method('getCsrfToken')->willReturn('start-csrf');
 
-        $mvcEvent = $this->event($service);
-        $services = $mvcEvent->application->getServiceManager();
-        $services->setService('Application', new class ($mvcEvent) {
-            private $event;
-            public function __construct($event)
-            {
-                $this->event = $event;
-            }
-            public function getMvcEvent()
-            {
-                return $this->event;
-            }
-        });
+        $mvcEvent = $this->mvcEvent(new ServiceManager(['services' => [
+            ImpersonationService::class => $service,
+        ]]));
         $module = new Module();
-        $module->setServiceLocator($services);
+        $module->setServiceLocator($this->application($mvcEvent->getApplication()->getServiceManager(), $mvcEvent));
 
-        // A non-renderer target is ignored.
-        $module->injectImpersonationBanner(new Event('view.layout', new \stdClass()));
-
-        // Public routes and missing route matches receive neither controls nor banner.
         foreach (['site', null] as $route) {
-            $mvcEvent->routeMatch = $route === null ? null : $this->routeMatch($route);
+            $mvcEvent->routeMatch = $route === null ? null : $this->mvcEvent(new ServiceManager(), $route)->routeMatch;
             $view = new PhpRenderer();
             $module->injectImpersonationBanner(new Event('view.layout', $view));
             $this->assertSame([], $view->calls, (string) $route);
         }
 
-        $mvcEvent->routeMatch = $this->routeMatch('admin/user');
+        $mvcEvent->routeMatch = $this->mvcEvent(new ServiceManager(), 'admin/user')->routeMatch;
         $view = new PhpRenderer();
+        $view->urlPrefix = '/omeka';
         $module->injectImpersonationBanner(new Event('view.layout', $view));
 
-        $partial = null;
+        $names = array_column($view->calls, 0);
+        $this->assertContains('appendStyle', $names);
+        $this->assertContains('appendScript', $names);
+        $this->assertNotContains('partial', $names, 'no banner without an active impersonation');
         $scripts = [];
         foreach ($view->calls as [$name, $args]) {
-            if ($name === 'partial') {
-                $partial = $args;
-            }
             if ($name === 'appendScript') {
                 $scripts[] = $args[0];
             }
         }
-
-        $this->assertSame('impersonate/admin/impersonation/banner', $partial[0]);
-        $this->assertSame($target, $partial[1]['impersonatedUser']);
-        $this->assertSame($admin, $partial[1]['originalAdmin']);
-        $this->assertSame('end-csrf', $partial[1]['endToken']);
-        $this->assertStringStartsWith('<banner>Active</banner>', $view->content);
-        $this->assertCount(3, $scripts, 'head, inline and move-top scripts');
-        $this->assertSame($scripts[0], $scripts[1], 'the switch script goes to both head and inline');
-        $this->assertStringContainsString('switch to', $scripts[0]);
-        $this->assertStringContainsString('login_as', $scripts[0]);
-        $this->assertStringContainsString('.impersonate-banner', $scripts[2]);
-        $this->assertContains('appendStyle', array_column($view->calls, 0));
+        $this->assertCount(2, $scripts, 'the switch script goes to head and inline');
+        $this->assertSame($scripts[0], $scripts[1]);
+        foreach ($scripts as $script) {
+            $this->assertStringContainsString('impersonate-post-form', $script);
+            $this->assertStringContainsString('/omeka/impersonate/start', $script);
+            $this->assertStringContainsString('start-csrf', $script);
+            $this->assertStringContainsString('target_user_id', $script);
+            $this->assertStringNotContainsString('login_as', $script);
+            $this->assertStringNotContainsString('%%', $script);
+        }
     }
 
-    public function testUninstallIsPublicAndHasNothingToRollBack(): void
-    {
-        $services = new ServiceManager();
-        $module = new Module();
-        $module->uninstall($services);
-        $this->addToAssertionCount(1);
-    }
-
-    public function testNoBannerOrSwitchControlsWithoutActiveImpersonation(): void
-    {
-        $service = $this->createMock(ImpersonationService::class);
-        $service->method('currentUserCanManage')->willReturn(true);
-        $service->method('isImpersonating')->willReturn(false);
-        $service->expects($this->never())->method('getCsrfToken');
-        $service->expects($this->never())->method('getImpersonatedUser');
-        $service->expects($this->never())->method('getOriginalAdmin');
-
-        $mvcEvent = $this->event($service);
-        $services = $mvcEvent->application->getServiceManager();
-        $services->setService('Application', new class ($mvcEvent) {
-            private $event;
-            public function __construct($event)
-            {
-                $this->event = $event;
-            }
-            public function getMvcEvent()
-            {
-                return $this->event;
-            }
-        });
-        $module = new Module();
-        $module->setServiceLocator($services);
-        $view = new PhpRenderer();
-        $module->injectImpersonationBanner(new Event('view.layout', $view));
-
-        $names = array_column($view->calls, 0);
-        $this->assertContains('appendScript', $names);
-        $this->assertNotContains('partial', $names);
-        $this->assertSame('Content', $view->content);
-    }
-
-    public function testActiveImpersonationRendersReturnControlsWithoutManagePermission(): void
+    public function testBannerIsRenderedOnEveryRouteWhileImpersonating(): void
     {
         $target = new User(2, 'target@example.org', 'editor');
+        $target->setName('Target User');
         $admin = new User(1, 'admin@example.org', 'global_admin');
+        $admin->setName('Admin User');
+
+        foreach (['admin/user', 'site', null] as $route) {
+            $service = $this->createMock(ImpersonationService::class);
+            $service->method('currentUserCanManage')->willReturn(false);
+            $service->method('isImpersonating')->willReturn(true);
+            $service->expects($this->once())->method('getCsrfToken')
+                ->with(ImpersonationService::CSRF_END)
+                ->willReturn('end-csrf');
+            $service->method('getImpersonatedUser')->willReturn($target);
+            $service->method('getOriginalAdmin')->willReturn($admin);
+
+            $mvcEvent = $this->mvcEvent(new ServiceManager(['services' => [
+                ImpersonationService::class => $service,
+            ]]), $route);
+            $module = new Module();
+            $module->setServiceLocator(
+                $this->application($mvcEvent->getApplication()->getServiceManager(), $mvcEvent)
+            );
+
+            $view = new PhpRenderer();
+            $module->injectImpersonationBanner(new Event('view.layout', $view));
+
+            $partial = null;
+            $scripts = [];
+            foreach ($view->calls as [$name, $args]) {
+                if ($name === 'partial') {
+                    $partial = $args;
+                }
+                if ($name === 'appendScript') {
+                    $scripts[] = $args[0];
+                }
+            }
+
+            $this->assertNotNull($partial, (string) $route);
+            $this->assertSame('impersonate/admin/impersonation/banner', $partial[0]);
+            $this->assertSame($target, $partial[1]['impersonatedUser']);
+            $this->assertSame($admin, $partial[1]['originalAdmin']);
+            $this->assertSame('end-csrf', $partial[1]['endToken']);
+            $this->assertStringStartsWith('<banner>Active</banner>', $view->content);
+            $this->assertCount(1, $scripts, 'only the move-top script without manage permission');
+            $this->assertStringContainsString('.impersonate-banner', $scripts[0]);
+            $this->assertNotContains('appendStyle', array_column($view->calls, 0));
+        }
+    }
+
+    public function testNoBannerOrControlsWithoutActiveImpersonation(): void
+    {
         $service = $this->createMock(ImpersonationService::class);
         $service->method('currentUserCanManage')->willReturn(false);
-        $service->method('isImpersonating')->willReturn(true);
-        $service->expects($this->once())->method('getCsrfToken')
-            ->with(ImpersonationService::CSRF_END)
-            ->willReturn('end-csrf');
-        $service->method('getImpersonatedUser')->willReturn($target);
-        $service->method('getOriginalAdmin')->willReturn($admin);
+        $service->method('isImpersonating')->willReturn(false);
+        $service->expects($this->never())->method('getCsrfToken');
 
-        $mvcEvent = $this->event($service);
-        $services = $mvcEvent->application->getServiceManager();
-        $services->setService('Application', new class ($mvcEvent) {
-            private $event;
-            public function __construct($event)
-            {
-                $this->event = $event;
-            }
-            public function getMvcEvent()
-            {
-                return $this->event;
-            }
-        });
+        $mvcEvent = $this->mvcEvent(new ServiceManager(['services' => [
+            ImpersonationService::class => $service,
+        ]]));
         $module = new Module();
-        $module->setServiceLocator($services);
+        $module->setServiceLocator(
+            $this->application($mvcEvent->getApplication()->getServiceManager(), $mvcEvent)
+        );
         $view = new PhpRenderer();
         $module->injectImpersonationBanner(new Event('view.layout', $view));
 
-        $partial = null;
-        foreach ($view->calls as [$name, $args]) {
-            if ($name === 'partial') {
-                $partial = $args;
-            }
-        }
-        $this->assertNotNull($partial);
-        $this->assertSame('end-csrf', $partial[1]['endToken']);
-        $this->assertNotContains('appendStyle', array_column($view->calls, 0));
-        $this->assertStringStartsWith('<banner>Active</banner>', $view->content);
+        $this->assertSame([], $view->calls);
+        $this->assertSame('Content', $view->content);
     }
 }

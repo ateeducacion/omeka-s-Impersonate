@@ -10,6 +10,7 @@ class User
     private string $email = '';
     private string $name = '';
     private string $role = '';
+    private bool $active = true;
 
     public function __construct(int $id = 0, string $email = '', string $role = 'editor')
     {
@@ -57,5 +58,15 @@ class User
     public function setRole(string $role): void
     {
         $this->role = $role;
+    }
+
+    public function isActive(): bool
+    {
+        return $this->active;
+    }
+
+    public function setIsActive(bool $active): void
+    {
+        $this->active = $active;
     }
 }

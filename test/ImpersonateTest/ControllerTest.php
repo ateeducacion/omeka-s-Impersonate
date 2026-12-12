@@ -6,6 +6,7 @@ namespace ImpersonateTest;
 
 use Doctrine\ORM\EntityManagerInterface;
 use Impersonate\Controller\ImpersonationController;
+use Impersonate\Http\ClientIpAddress;
 use Impersonate\Service\ImpersonationService;
 use Laminas\Http\PhpEnvironment\Request;
 use Laminas\Http\Response;
@@ -25,7 +26,8 @@ final class ControllerTest extends TestCase
     private function controller(
         ?ImpersonationService $service = null,
         ?User $target = null,
-        ?EntityManagerInterface $entityManager = null
+        ?EntityManagerInterface $entityManager = null,
+        ?ClientIpAddress $clientIpAddress = null
     ): ImpersonationController {
         if ($entityManager === null) {
             $entityManager = $this->createMock(EntityManagerInterface::class);
@@ -33,7 +35,8 @@ final class ControllerTest extends TestCase
         }
         $controller = new ImpersonationController(
             $entityManager,
-            $service ?? $this->createMock(ImpersonationService::class)
+            $service ?? $this->createMock(ImpersonationService::class),
+            $clientIpAddress
         );
         $controller->request = new Request();
         $controller->request->method = 'POST';
@@ -69,8 +72,12 @@ final class ControllerTest extends TestCase
                 }
             },
             'redirect' => new class {
-                public function toRoute($route)
+                public $route;
+                public $params;
+                public function toRoute($route, $params = [])
                 {
+                    $this->route = $route;
+                    $this->params = $params;
                     return $route;
                 }
             },
@@ -87,6 +94,7 @@ final class ControllerTest extends TestCase
             'PUT' => ['PUT'],
             'PATCH' => ['PATCH'],
             'DELETE' => ['DELETE'],
+            'OPTIONS' => ['OPTIONS'],
         ];
     }
 
@@ -112,7 +120,7 @@ final class ControllerTest extends TestCase
     public function testStartRejectsInvalidTokensIdentifiersAndMissingUsers(): void
     {
         foreach ([[false, '2', 400], [true, '', 400], [true, '-1', 400], [true, 'abc', 400],
-            [true, null, 400], [true, '2', 404]] as [$valid, $id, $status]) {
+            [true, ['2'], 400], [true, null, 400], [true, '2', 404]] as [$valid, $id, $status]) {
             $service = $this->createMock(ImpersonationService::class);
             $service->method('isCsrfTokenValid')->willReturn($valid);
             $service->expects($this->never())->method('startImpersonation');
@@ -132,6 +140,7 @@ final class ControllerTest extends TestCase
         $service->expects($this->once())->method('isCsrfTokenValid')
             ->with(ImpersonationService::CSRF_START, 'submitted-token')
             ->willReturn(false);
+        $service->expects($this->once())->method('recordCsrfFailure')->with('start', 'unknown');
         $service->expects($this->never())->method('startImpersonation');
 
         $controller = $this->controller($service);
@@ -143,12 +152,28 @@ final class ControllerTest extends TestCase
         $this->assertSame([], $this->messages);
     }
 
+    public function testStartRejectsANonStringCsrfToken(): void
+    {
+        $service = $this->createMock(ImpersonationService::class);
+        $service->expects($this->never())->method('isCsrfTokenValid');
+        $service->expects($this->once())->method('recordCsrfFailure')->with('start', 'unknown');
+        $service->expects($this->never())->method('startImpersonation');
+
+        $controller = $this->controller($service);
+        $controller->request->post = ['csrf' => ['not-a-token'], 'target_user_id' => '2'];
+        $response = $controller->startAction();
+
+        $this->assertSame(400, $response->status);
+        $this->assertSame([], $this->messages);
+    }
+
     public function testEndValidatesTheSubmittedCsrfTokenNameAndValue(): void
     {
         $service = $this->createMock(ImpersonationService::class);
         $service->expects($this->once())->method('isCsrfTokenValid')
             ->with(ImpersonationService::CSRF_END, 'submitted-token')
             ->willReturn(false);
+        $service->expects($this->once())->method('recordCsrfFailure')->with('end', 'unknown');
         $service->expects($this->never())->method('endImpersonation');
 
         $controller = $this->controller($service);
@@ -163,9 +188,8 @@ final class ControllerTest extends TestCase
     public function testStartRejectsNonArrayPostParameters(): void
     {
         $service = $this->createMock(ImpersonationService::class);
-        $service->expects($this->once())->method('isCsrfTokenValid')
-            ->with(ImpersonationService::CSRF_START, null)
-            ->willReturn(false);
+        $service->expects($this->never())->method('isCsrfTokenValid');
+        $service->expects($this->once())->method('recordCsrfFailure')->with('start', 'unknown');
         $service->expects($this->never())->method('startImpersonation');
 
         $controller = $this->controller($service);
@@ -268,7 +292,8 @@ final class ControllerTest extends TestCase
         $controller = $this->controller($service);
         $controller->request->post = ['csrf' => 'token'];
 
-        $this->assertSame('admin/user', $controller->endAction());
+        $this->assertSame('admin/default', $controller->endAction());
+        $this->assertSame(['controller' => 'user', 'action' => 'browse'], $controller->plugins['redirect']->params);
         $this->assertSame(
             [['success', 'Impersonation ended. You have been restored as administrator.']],
             $this->messages
@@ -305,36 +330,67 @@ final class ControllerTest extends TestCase
         $this->assertSame('admin', $controller->startAction());
     }
 
-    /** @return array<string, array{array<string, string>, string}> */
+    /** @return array<string, array{array<string, string>, string[], string}> */
     public static function clientAddresses(): array
     {
         return [
-            'forwarded list is trimmed and wins' => [
-                ['HTTP_X_FORWARDED_FOR' => ' 192.0.2.9 , 192.0.2.10', 'REMOTE_ADDR' => '10.0.0.1'],
-                '192.0.2.9',
+            'forwarded header ignored from an untrusted peer' => [
+                ['HTTP_X_FORWARDED_FOR' => '203.0.113.5', 'REMOTE_ADDR' => '192.0.2.1'],
+                [],
+                '192.0.2.1',
+            ],
+            'trusted proxy uses the right-most untrusted hop' => [
+                ['HTTP_X_FORWARDED_FOR' => '203.0.113.5, 198.51.100.7', 'REMOTE_ADDR' => '192.0.2.1'],
+                ['192.0.2.1'],
+                '198.51.100.7',
+            ],
+            'trusted proxy chain skips trusted hops' => [
+                ['HTTP_X_FORWARDED_FOR' => '203.0.113.5, 10.0.0.2', 'REMOTE_ADDR' => '10.0.0.1'],
+                ['10.0.0.0/8'],
+                '203.0.113.5',
             ],
             'single forwarded address' => [
                 ['HTTP_X_FORWARDED_FOR' => '192.0.2.9', 'REMOTE_ADDR' => '10.0.0.1'],
+                ['10.0.0.1'],
                 '192.0.2.9',
             ],
             'remote address fallback' => [
                 ['REMOTE_ADDR' => '10.0.0.1'],
+                [],
                 '10.0.0.1',
             ],
-            'unknown address' => [[], 'unknown'],
+            'unknown address' => [[], [], 'unknown'],
+            'malformed forwarded chain falls back' => [
+                ['HTTP_X_FORWARDED_FOR' => '203.0.113.5, not-an-ip', 'REMOTE_ADDR' => '192.0.2.1'],
+                ['192.0.2.1'],
+                '192.0.2.1',
+            ],
+            'IPv6 client through an IPv6 trusted proxy' => [
+                ['HTTP_X_FORWARDED_FOR' => '2001:db8::1', 'REMOTE_ADDR' => '2001:db8:ffff::1'],
+                ['2001:db8:ffff::/48'],
+                '2001:db8::1',
+            ],
         ];
     }
 
     /** @dataProvider clientAddresses */
-    public function testStartPassesTheResolvedClientAddress(array $server, string $expected): void
-    {
+    public function testStartPassesTheResolvedClientAddress(
+        array $server,
+        array $trustedProxies,
+        string $expected
+    ): void {
         $target = new User(2, 'editor@example.org', 'editor');
         $service = $this->createMock(ImpersonationService::class);
         $service->method('isCsrfTokenValid')->willReturn(true);
         $service->expects($this->once())->method('startImpersonation')
             ->with($this->identicalTo($target), $expected);
 
-        $controller = $this->controller($service, $target);
+        $controller = $this->controller(
+            $service,
+            $target,
+            null,
+            new ClientIpAddress($trustedProxies)
+        );
         $controller->request->post = ['csrf' => 'token', 'target_user_id' => '2'];
         $controller->request->server = $server;
 
