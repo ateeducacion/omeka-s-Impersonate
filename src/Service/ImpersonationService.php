@@ -6,7 +6,9 @@ namespace Impersonate\Service;
 
 use DateTimeImmutable;
 use Doctrine\ORM\EntityManagerInterface;
+use Impersonate\Log\ImpersonationAuditLogger;
 use Impersonate\Module;
+use Impersonate\Permissions\RoleHierarchy;
 use Laminas\Authentication\AuthenticationService;
 use Laminas\Session\Container;
 use Laminas\Session\SessionManager;
@@ -25,6 +27,8 @@ class ImpersonationService
     public const CSRF_START = 'impersonate_start';
     public const CSRF_END = 'impersonate_end';
 
+    private const CSRF_TIMEOUT = 900;
+
     private AuthenticationService $authenticationService;
     private EntityManagerInterface $entityManager;
     private Acl $acl;
@@ -34,13 +38,15 @@ class ImpersonationService
     private array $csrfTokens = [];
     /** @var array<string, Container> */
     private array $csrfContainers = [];
+    private ImpersonationAuditLogger $auditLogger;
 
     public function __construct(
         AuthenticationService $authenticationService,
         EntityManagerInterface $entityManager,
         Acl $acl,
         SessionManager $sessionManager,
-        $settings = null
+        $settings = null,
+        ?ImpersonationAuditLogger $auditLogger = null
     ) {
         $this->authenticationService = $authenticationService;
         $this->entityManager = $entityManager;
@@ -49,6 +55,7 @@ class ImpersonationService
         if ($settings instanceof Settings) {
             $this->settings = $settings;
         }
+        $this->auditLogger = $auditLogger ?? new ImpersonationAuditLogger();
     }
 
     public function currentUser(): ?User
@@ -63,19 +70,23 @@ class ImpersonationService
         if (!$user) {
             return false;
         }
-        // Allow if ACL grants it OR role meets configured minimum
+
         $role = $user->getRole();
-        if ($this->acl->isAllowed($role, Module::RESOURCE_NAME, Module::PRIVILEGE_MANAGE)) {
+        if (!RoleHierarchy::isKnown($role)) {
+            return false;
+        }
+
+        // Allow if ACL grants it OR role meets configured minimum
+        $aclKnowsRole = !method_exists($this->acl, 'hasRole') || $this->acl->hasRole($role);
+        if ($aclKnowsRole
+            && $this->acl->isAllowed($role, Module::RESOURCE_NAME, Module::PRIVILEGE_MANAGE)
+        ) {
             return true;
         }
-        $minRole = 'global_admin';
-        if ($this->settings) {
-            $configured = $this->settings->get('impersonate_min_role');
-            if (is_string($configured) && $configured !== '') {
-                $minRole = $configured;
-            }
-        }
-        return $this->roleRank($role) >= $this->roleRank($minRole);
+
+        $roleRank = RoleHierarchy::rank($role);
+        $minimumRank = RoleHierarchy::rank($this->minimumRole());
+        return $roleRank !== null && $minimumRank !== null && $roleRank >= $minimumRank;
     }
 
     public function canImpersonate(User $target): bool
@@ -83,30 +94,44 @@ class ImpersonationService
         if (!$this->currentUserCanManage()) {
             return false;
         }
+
         $current = $this->currentUser();
-        if ($current && $target->getId() === $current->getId()) {
+        if (!$current) {
             return false;
         }
-        $currentRole = $current ? $current->getRole() : '';
+
+        $currentRole = $current->getRole();
         $targetRole = $target->getRole();
+        if (!RoleHierarchy::isKnown($currentRole) || !RoleHierarchy::isKnown($targetRole)) {
+            return false;
+        }
+
+        $targetId = $target->getId();
+        if ($targetId === null || (int) $targetId < 1) {
+            return false;
+        }
+        if ($target === $current || $targetId === $current->getId()) {
+            return false;
+        }
+
         // Only allow impersonating strictly lower roles
-        return $this->roleRank($targetRole) < $this->roleRank($currentRole);
+        return RoleHierarchy::outranks($currentRole, $targetRole);
     }
 
     public function isImpersonating(): bool
     {
-        $state = $this->getSessionContainer()->offsetGet(self::SESSION_ORIGINAL);
-        return is_array($state) && isset($state['user_id']);
+        return $this->originalUserId() !== null;
     }
 
     public function getOriginalAdmin(): ?User
     {
-        $state = $this->getSessionContainer()->offsetGet(self::SESSION_ORIGINAL);
-        if (!is_array($state) || empty($state['user_id'])) {
+        $userId = $this->originalUserId();
+        if ($userId === null) {
             return null;
         }
 
-        return $this->entityManager->find(User::class, (int) $state['user_id']);
+        $user = $this->entityManager->find(User::class, $userId);
+        return $user instanceof User ? $user : null;
     }
 
     public function getImpersonatedUser(): ?User
@@ -115,22 +140,19 @@ class ImpersonationService
             return null;
         }
 
-        $state = $this->getSessionContainer()->offsetGet(self::SESSION_IMPERSONATED);
-        if (!is_array($state) || empty($state['user_id'])) {
+        $userId = $this->impersonatedUserId();
+        if ($userId === null) {
             return $this->currentUser();
         }
 
-        $user = $this->entityManager->find(User::class, (int) $state['user_id']);
+        $user = $this->entityManager->find(User::class, $userId);
         return $user instanceof User ? $user : $this->currentUser();
     }
 
     public function startImpersonation(User $target, string $ipAddress): void
     {
-        if (!$this->canImpersonate($target)) {
-            throw new PermissionDeniedException('You do not have permission to impersonate this user.');
-        }
-
-        if ($this->isImpersonating()) {
+        if ($this->hasImpersonationState()) {
+            $this->auditStartFailure('impersonation.nested_attempt', 'nested_session', $target, $ipAddress);
             throw new \RuntimeException(
                 'An impersonation session is already active. '
                 . 'End it before starting a new one.'
@@ -138,15 +160,37 @@ class ImpersonationService
         }
 
         $currentUser = $this->currentUser();
-        if (!$currentUser) {
+        if ($currentUser === null) {
+            $this->auditStartFailure('impersonation.start_denied', 'unauthenticated', $target, $ipAddress);
             throw new PermissionDeniedException('You must be authenticated to impersonate another user.');
+        }
+
+        $currentId = $currentUser->getId();
+        if ($currentId === null || (int) $currentId < 1) {
+            $this->auditStartFailure('impersonation.start_denied', 'invalid_current_user', $target, $ipAddress);
+            throw new PermissionDeniedException('The authenticated user could not be identified.');
+        }
+
+        if (!RoleHierarchy::isKnown($currentUser->getRole())) {
+            $this->auditStartFailure('impersonation.start_denied', 'unknown_current_role', $target, $ipAddress);
+            throw new PermissionDeniedException(
+                'Your account role is not recognized, so impersonation is disabled.'
+            );
+        }
+
+        if (!$this->canImpersonate($target)) {
+            $this->auditStartFailure(
+                'impersonation.start_denied',
+                $this->startDenialReason($target, $currentUser),
+                $target,
+                $ipAddress
+            );
+            throw new PermissionDeniedException('You do not have permission to impersonate this user.');
         }
 
         $session = $this->getSessionContainer();
         $session->offsetSet(self::SESSION_ORIGINAL, [
-            'user_id' => $currentUser->getId(),
-            'role' => $currentUser->getRole(),
-            'session_id' => session_id(),
+            'user_id' => (int) $currentId,
             'started_at' => (new DateTimeImmutable())->format(DATE_ATOM),
         ]);
         $session->offsetSet(self::SESSION_IMPERSONATED, [
@@ -156,36 +200,83 @@ class ImpersonationService
 
         $this->sessionManager->regenerateId(true);
         $this->authenticationService->getStorage()->write($target);
+        $this->resetCsrfTokens();
+
+        $this->auditLogger->notice('impersonation.start', [
+            'operation' => 'start',
+            'outcome' => 'success',
+            'original_admin_id' => (int) $currentId,
+            'target_user_id' => $target->getId(),
+            'original_role' => $currentUser->getRole(),
+            'current_role' => $currentUser->getRole(),
+            'target_role' => $target->getRole(),
+            'ip' => $ipAddress,
+        ]);
     }
 
     public function endImpersonation(string $ipAddress): void
     {
-        if (!$this->isImpersonating()) {
+        $originalUserId = $this->originalUserId();
+        $impersonatedUserId = $this->impersonatedUserId();
+        $currentUser = $this->currentUser();
+
+        if ($originalUserId === null) {
+            $this->auditLogger->warning('impersonation.end_denied', [
+                'operation' => 'end',
+                'outcome' => 'rejected',
+                'reason' => 'no_active_session',
+                'target_user_id' => $impersonatedUserId,
+                'current_role' => $currentUser ? $currentUser->getRole() : null,
+                'ip' => $ipAddress,
+            ]);
             throw new PermissionDeniedException('Impersonation session not found.');
         }
 
-        $session = $this->getSessionContainer();
-        $original = $session->offsetGet(self::SESSION_ORIGINAL);
-        $impersonated = $session->offsetGet(self::SESSION_IMPERSONATED);
-
-        if (!is_array($original) || empty($original['user_id'])) {
-            throw new \RuntimeException('The original administrator session could not be restored.');
-        }
-
-        $originalUser = $this->entityManager->find(User::class, (int) $original['user_id']);
+        $originalUser = $this->entityManager->find(User::class, $originalUserId);
         if (!$originalUser instanceof User) {
+            $this->invalidateImpersonationSession();
+            $this->auditLogger->error('impersonation.restore_failed', [
+                'operation' => 'end',
+                'outcome' => 'failed',
+                'reason' => 'original_account_missing',
+                'original_admin_id' => $originalUserId,
+                'target_user_id' => $impersonatedUserId,
+                'current_role' => $currentUser ? $currentUser->getRole() : null,
+                'ip' => $ipAddress,
+            ]);
             throw new \RuntimeException('The original administrator account no longer exists.');
         }
 
-        $targetUserId = is_array($impersonated) && !empty($impersonated['user_id'])
-            ? (int) $impersonated['user_id']
-            : ($this->currentUser() ? $this->currentUser()->getId() : 0);
+        if (method_exists($originalUser, 'isActive') && !$originalUser->isActive()) {
+            $this->invalidateImpersonationSession();
+            $this->auditLogger->error('impersonation.restore_failed', [
+                'operation' => 'end',
+                'outcome' => 'failed',
+                'reason' => 'original_account_inactive',
+                'original_admin_id' => $originalUserId,
+                'target_user_id' => $impersonatedUserId,
+                'original_role' => $originalUser->getRole(),
+                'current_role' => $currentUser ? $currentUser->getRole() : null,
+                'ip' => $ipAddress,
+            ]);
+            throw new \RuntimeException('The original administrator account is not active.');
+        }
 
         $this->authenticationService->getStorage()->write($originalUser);
         $this->sessionManager->regenerateId(true);
+        $this->clearImpersonationState();
+        $this->resetCsrfTokens();
 
-        $session->offsetUnset(self::SESSION_ORIGINAL);
-        $session->offsetUnset(self::SESSION_IMPERSONATED);
+        $this->auditLogger->notice('impersonation.end', [
+            'operation' => 'end',
+            'outcome' => 'success',
+            'original_admin_id' => $originalUserId,
+            'target_user_id' => $impersonatedUserId,
+            'original_role' => $originalUser->getRole(),
+            'current_role' => $currentUser ? $currentUser->getRole() : null,
+            'target_role' => $currentUser ? $currentUser->getRole() : null,
+            'ip' => $ipAddress,
+        ]);
     }
 
     public function getCsrfToken(string $name): string
@@ -208,6 +299,70 @@ class ImpersonationService
         return $validator->isValid($token);
     }
 
+    public function recordCsrfFailure(string $operation, string $ipAddress): void
+    {
+        $currentUser = $this->currentUser();
+        $this->auditLogger->warning('impersonation.csrf_rejected', [
+            'operation' => $operation,
+            'outcome' => 'rejected',
+            'reason' => 'invalid_csrf_token',
+            'original_admin_id' => $this->originalUserId(),
+            'target_user_id' => $this->impersonatedUserId(),
+            'current_role' => $currentUser ? $currentUser->getRole() : null,
+            'ip' => $ipAddress,
+        ]);
+    }
+
+    private function minimumRole(): string
+    {
+        $configured = $this->settings ? $this->settings->get('impersonate_min_role') : null;
+        return RoleHierarchy::normalizeMinimumRole($configured);
+    }
+
+    private function startDenialReason(User $target, User $current): string
+    {
+        if (!RoleHierarchy::isKnown($target->getRole())) {
+            return 'unknown_target_role';
+        }
+        if ($target === $current || $target->getId() === $current->getId()) {
+            return 'self_impersonation';
+        }
+        $currentRank = RoleHierarchy::rank($current->getRole());
+        $targetRank = RoleHierarchy::rank($target->getRole());
+        if ($currentRank !== null && $targetRank !== null && $targetRank >= $currentRank) {
+            return 'insufficient_privilege';
+        }
+        return 'authorization_failed';
+    }
+
+    private function auditStartFailure(
+        string $event,
+        string $reason,
+        User $target,
+        string $ipAddress
+    ): void {
+        $currentUser = $this->currentUser();
+        $originalUserId = $this->originalUserId();
+        if ($originalUserId === null && $currentUser) {
+            $originalUserId = $currentUser->getId();
+        }
+        $originalAdmin = $originalUserId !== null
+            ? $this->entityManager->find(User::class, $originalUserId)
+            : null;
+
+        $this->auditLogger->warning($event, [
+            'operation' => 'start',
+            'outcome' => 'rejected',
+            'reason' => $reason,
+            'original_admin_id' => $originalUserId,
+            'target_user_id' => $target->getId(),
+            'original_role' => $originalAdmin instanceof User ? $originalAdmin->getRole() : null,
+            'current_role' => $currentUser ? $currentUser->getRole() : null,
+            'target_role' => $target->getRole(),
+            'ip' => $ipAddress,
+        ]);
+    }
+
     private function getSessionContainer(): Container
     {
         if (!$this->sessionContainer instanceof Container) {
@@ -217,11 +372,65 @@ class ImpersonationService
         return $this->sessionContainer;
     }
 
+    private function originalUserId(): ?int
+    {
+        return $this->sessionUserId(self::SESSION_ORIGINAL);
+    }
+
+    private function impersonatedUserId(): ?int
+    {
+        return $this->sessionUserId(self::SESSION_IMPERSONATED);
+    }
+
+    private function sessionUserId(string $key): ?int
+    {
+        $state = $this->getSessionContainer()->offsetGet($key);
+        if (!is_array($state) || !array_key_exists('user_id', $state)) {
+            return null;
+        }
+
+        $userId = filter_var($state['user_id'], FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+        return $userId === false ? null : (int) $userId;
+    }
+
+    private function clearImpersonationState(): void
+    {
+        $session = $this->getSessionContainer();
+        $session->offsetUnset(self::SESSION_ORIGINAL);
+        $session->offsetUnset(self::SESSION_IMPERSONATED);
+    }
+
+    private function hasImpersonationState(): bool
+    {
+        $session = $this->getSessionContainer();
+        return $session->offsetExists(self::SESSION_ORIGINAL)
+            || $session->offsetExists(self::SESSION_IMPERSONATED);
+    }
+
+    private function invalidateImpersonationSession(): void
+    {
+        $this->authenticationService->getStorage()->clear();
+        $this->sessionManager->regenerateId(true);
+        $this->clearImpersonationState();
+        $this->resetCsrfTokens();
+    }
+
+    private function resetCsrfTokens(): void
+    {
+        $this->csrfTokens = [];
+        foreach ([self::CSRF_START, self::CSRF_END] as $name) {
+            $validator = new Csrf(['name' => $name]);
+            $container = new Container($validator->getSessionName(), $this->sessionManager);
+            unset($container['tokenList'], $container['hash']);
+        }
+        $this->csrfContainers = [];
+    }
+
     private function buildCsrfValidator(string $name): Csrf
     {
         $validator = new Csrf([
             'name' => $name,
-            'timeout' => 900,
+            'timeout' => self::CSRF_TIMEOUT,
         ]);
         // Ensure the validator uses our SessionManager-backed container, stable per session name
         $sessionName = $validator->getSessionName();
@@ -230,20 +439,5 @@ class ImpersonationService
         }
         $validator->setSession($this->csrfContainers[$sessionName]);
         return $validator;
-    }
-
-    private function roleRank(string $role): int
-    {
-        // Ordered from lowest to highest privileges
-        static $order = [
-            'researcher' => 1,
-            'author' => 2,
-            'reviewer' => 3,
-            'editor' => 4,
-            'site_admin' => 5,
-            'global_admin' => 6,
-            'super' => 7,
-        ];
-        return $order[$role] ?? 0;
     }
 }

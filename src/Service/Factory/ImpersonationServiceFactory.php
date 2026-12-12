@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Impersonate\Service\Factory;
 
+use Impersonate\Log\ImpersonationAuditLogger;
 use Impersonate\Service\ImpersonationService;
 use Laminas\Session\SessionManager;
 use Laminas\ServiceManager\Factory\FactoryInterface;
@@ -29,12 +30,20 @@ class ImpersonationServiceFactory implements FactoryInterface
             $sessionManager = new SessionManager();
         }
 
+        $logger = null;
+        if ($container->has('Omeka\\PsrLogger')) {
+            $logger = $container->get('Omeka\\PsrLogger');
+        } elseif ($container->has('Omeka\\Logger')) {
+            $logger = $container->get('Omeka\\Logger');
+        }
+
         return new ImpersonationService(
             $container->get('Omeka\\AuthenticationService'),
             $container->get('Omeka\\EntityManager'),
             $container->get('Omeka\\Acl'),
             $sessionManager,
-            $container->get('Omeka\\Settings')
+            $container->get('Omeka\\Settings'),
+            new ImpersonationAuditLogger($logger)
         );
     }
 }

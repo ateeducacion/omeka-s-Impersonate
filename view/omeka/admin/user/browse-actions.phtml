@@ -15,7 +15,6 @@ $services = method_exists($helpers, 'getServiceLocator') ? $helpers->getServiceL
 /** @var ImpersonationService|null $impersonationService */
 $impersonationService = $services ? $services->get(ImpersonationService::class) : null;
 $canImpersonate = $impersonationService ? $impersonationService->canImpersonate($user) : false;
-$csrfToken = $impersonationService ? $impersonationService->getCsrfToken(ImpersonationService::CSRF_START) : '';
 
 $this->headStyle()->appendStyle(
     '.impersonate-inline-form{display:inline;}' .
@@ -50,8 +49,9 @@ $this->headStyle()->appendStyle(
     </li>
     <?php endif; ?>
     <?php if ($canImpersonate): ?>
+    <?php $csrfToken = $impersonationService->getCsrfToken(ImpersonationService::CSRF_START); ?>
     <li>
-        <form method="post" action="<?= $url('admin/impersonate/start'); ?>" class="impersonate-inline-form">
+        <form method="post" action="<?= $url('impersonate/start'); ?>" class="impersonate-inline-form">
             <input type="hidden" name="target_user_id" value="<?= $this->escapeHtmlAttr((string) $user->getId()); ?>">
             <input type="hidden" name="csrf" value="<?= $this->escapeHtmlAttr($csrfToken); ?>">
             <button type="submit" class="impersonate-inline-button" title="<?= $escape($translate('Impersonate this user')); ?>">
