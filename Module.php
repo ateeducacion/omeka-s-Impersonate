@@ -16,8 +16,6 @@ use Omeka\Module\AbstractModule;
 
 class Module extends AbstractModule
 {
-    public const RESOURCE_NAME = 'impersonate';
-    public const PRIVILEGE_MANAGE = 'manage_impersonation';
     public const DEFAULT_MINIMUM_ROLE = 'global_admin';
 
     public function getConfig()
@@ -30,32 +28,35 @@ class Module extends AbstractModule
         parent::onBootstrap($event);
         $services = $event->getApplication()->getServiceManager();
         $acl = $services->get('Omeka\\Acl');
-        if (!$acl->hasResource(self::RESOURCE_NAME)) {
-            $acl->addResource(self::RESOURCE_NAME);
-        }
 
         // Keep the controller routes in sync with the configured minimum role.
-        // The service still performs its own authorization check.
-        if ($services->has('Omeka\\Settings')) {
-            $minimumRole = RoleHierarchy::normalizeMinimumRole(
-                $services->get('Omeka\\Settings')->get('impersonate_min_role')
-            );
-            foreach (RoleHierarchy::rolesAtLeast($minimumRole) as $role) {
-                $this->allowController($acl, $role, 'start');
-            }
+        // Roles below it are denied explicitly: Omeka grants site_admin a blanket
+        // allow that would otherwise reach the start action. The service still
+        // performs its own authorization check.
+        $minimumRole = RoleHierarchy::normalizeMinimumRole(
+            $services->has('Omeka\\Settings')
+                ? $services->get('Omeka\\Settings')->get('impersonate_min_role')
+                : null
+        );
+        $allowed = RoleHierarchy::rolesAtLeast($minimumRole);
+        foreach ($allowed as $role) {
+            $this->controllerRule($acl, 'allow', $role, 'start');
+        }
+        foreach (array_diff(RoleHierarchy::configurableRoles(), $allowed) as $role) {
+            $this->controllerRule($acl, 'deny', $role, 'start');
         }
         // Any authenticated role must be able to end an impersonation,
         // including roles without access to the rest of the admin interface.
         $acl->allow(null, \Impersonate\Controller\ImpersonationController::class, 'end');
     }
 
-    private function allowController($acl, string $role, string $privilege): void
+    private function controllerRule($acl, string $type, string $role, string $privilege): void
     {
         if (method_exists($acl, 'hasRole') && !$acl->hasRole($role)) {
             // Omeka versions differ in their registered roles (e.g. legacy "super").
             return;
         }
-        $acl->allow($role, \Impersonate\Controller\ImpersonationController::class, $privilege);
+        $acl->$type($role, \Impersonate\Controller\ImpersonationController::class, $privilege);
     }
 
     public function install(ServiceLocatorInterface $serviceLocator): void
@@ -132,11 +133,8 @@ class Module extends AbstractModule
         if (!method_exists($request, 'getPost')) {
             return;
         }
-        $post = $request->getPost();
-        if (!is_array($post)) {
-            return;
-        }
-        $params = $post['impersonate'] ?? [];
+        // getPost() with no name returns a Laminas Parameters object, not an array.
+        $params = $request->getPost('impersonate', []);
         if (!is_array($params)) {
             $params = [];
         }
@@ -155,6 +153,20 @@ class Module extends AbstractModule
     public function attachListeners(SharedEventManagerInterface $sharedEventManager): void
     {
         $sharedEventManager->attach('*', 'view.layout', [$this, 'injectImpersonationBanner']);
+        $sharedEventManager->attach(
+            'Omeka\\Controller\\LoginController',
+            'user.login',
+            [$this, 'discardImpersonationOnLogin']
+        );
+    }
+
+    /**
+     * A fresh login starts a new identity: impersonation state left in the
+     * session by a previous identity must not survive it.
+     */
+    public function discardImpersonationOnLogin(): void
+    {
+        $this->getServiceLocator()->get(ImpersonationService::class)->discardImpersonationState();
     }
 
     public function injectImpersonationBanner(Event $event): void

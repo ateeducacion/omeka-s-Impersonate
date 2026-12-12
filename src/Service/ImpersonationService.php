@@ -7,7 +7,6 @@ namespace Impersonate\Service;
 use DateTimeImmutable;
 use Doctrine\ORM\EntityManagerInterface;
 use Impersonate\Log\ImpersonationAuditLogger;
-use Impersonate\Module;
 use Impersonate\Permissions\RoleHierarchy;
 use Laminas\Authentication\AuthenticationService;
 use Laminas\Session\Container;
@@ -15,7 +14,6 @@ use Laminas\Session\SessionManager;
 use Laminas\Validator\Csrf;
 use Omeka\Entity\User;
 use Omeka\Mvc\Exception\PermissionDeniedException;
-use Omeka\Permissions\Acl;
 use Omeka\Settings\Settings;
 
 class ImpersonationService
@@ -31,7 +29,6 @@ class ImpersonationService
 
     private AuthenticationService $authenticationService;
     private EntityManagerInterface $entityManager;
-    private Acl $acl;
     private SessionManager $sessionManager;
     private ?Settings $settings = null;
     private ?Container $sessionContainer = null;
@@ -43,14 +40,12 @@ class ImpersonationService
     public function __construct(
         AuthenticationService $authenticationService,
         EntityManagerInterface $entityManager,
-        Acl $acl,
         SessionManager $sessionManager,
         $settings = null,
         ?ImpersonationAuditLogger $auditLogger = null
     ) {
         $this->authenticationService = $authenticationService;
         $this->entityManager = $entityManager;
-        $this->acl = $acl;
         $this->sessionManager = $sessionManager;
         if ($settings instanceof Settings) {
             $this->settings = $settings;
@@ -71,20 +66,9 @@ class ImpersonationService
             return false;
         }
 
-        $role = $user->getRole();
-        if (!RoleHierarchy::isKnown($role)) {
-            return false;
-        }
-
-        // Allow if ACL grants it OR role meets configured minimum
-        $aclKnowsRole = !method_exists($this->acl, 'hasRole') || $this->acl->hasRole($role);
-        if ($aclKnowsRole
-            && $this->acl->isAllowed($role, Module::RESOURCE_NAME, Module::PRIVILEGE_MANAGE)
-        ) {
-            return true;
-        }
-
-        $roleRank = RoleHierarchy::rank($role);
+        // Rank only: Omeka's ACL grants site_admin a blanket allow on every
+        // resource, so an ACL query cannot express the configured minimum role.
+        $roleRank = RoleHierarchy::rank($user->getRole());
         $minimumRank = RoleHierarchy::rank($this->minimumRole());
         return $roleRank !== null && $minimumRank !== null && $roleRank >= $minimumRank;
     }
@@ -113,14 +97,40 @@ class ImpersonationService
         if ($target === $current || $targetId === $current->getId()) {
             return false;
         }
+        // Omeka's auth storage resolves only active users: writing an inactive
+        // target would log the administrator out and orphan the session state.
+        if (!$target->isActive()) {
+            return false;
+        }
 
         // Only allow impersonating strictly lower roles
         return RoleHierarchy::outranks($currentRole, $targetRole);
     }
 
+    /**
+     * True only while the authenticated user is the impersonated user recorded
+     * in the session. Leftover state that belongs to another identity (for
+     * example after the impersonated account was deactivated and someone else
+     * logged in) never counts as an active impersonation.
+     */
     public function isImpersonating(): bool
     {
-        return $this->originalUserId() !== null;
+        $impersonatedUserId = $this->impersonatedUserId();
+        $current = $this->currentUser();
+        return $this->originalUserId() !== null
+            && $impersonatedUserId !== null
+            && $current !== null
+            && $current->getId() === $impersonatedUserId;
+    }
+
+    /**
+     * Drops the impersonation state without touching the authenticated identity.
+     * Called on login so state from a previous identity never carries over.
+     */
+    public function discardImpersonationState(): void
+    {
+        $this->clearImpersonationState();
+        $this->resetCsrfTokens();
     }
 
     public function getOriginalAdmin(): ?User
@@ -136,17 +146,7 @@ class ImpersonationService
 
     public function getImpersonatedUser(): ?User
     {
-        if (!$this->isImpersonating()) {
-            return null;
-        }
-
-        $userId = $this->impersonatedUserId();
-        if ($userId === null) {
-            return $this->currentUser();
-        }
-
-        $user = $this->entityManager->find(User::class, $userId);
-        return $user instanceof User ? $user : $this->currentUser();
+        return $this->isImpersonating() ? $this->currentUser() : null;
     }
 
     public function startImpersonation(User $target, string $ipAddress): void
@@ -225,6 +225,23 @@ class ImpersonationService
                 'operation' => 'end',
                 'outcome' => 'rejected',
                 'reason' => 'no_active_session',
+                'target_user_id' => $impersonatedUserId,
+                'current_role' => $currentUser ? $currentUser->getRole() : null,
+                'ip' => $ipAddress,
+            ]);
+            throw new PermissionDeniedException('Impersonation session not found.');
+        }
+
+        if ($currentUser === null || $currentUser->getId() !== $impersonatedUserId) {
+            // The state belongs to another identity: never restore the original
+            // administrator for whoever happens to hold this session now.
+            $this->clearImpersonationState();
+            $this->resetCsrfTokens();
+            $this->auditLogger->warning('impersonation.end_denied', [
+                'operation' => 'end',
+                'outcome' => 'rejected',
+                'reason' => 'identity_mismatch',
+                'original_admin_id' => $originalUserId,
                 'target_user_id' => $impersonatedUserId,
                 'current_role' => $currentUser ? $currentUser->getRole() : null,
                 'ip' => $ipAddress,
@@ -326,6 +343,9 @@ class ImpersonationService
         }
         if ($target === $current || $target->getId() === $current->getId()) {
             return 'self_impersonation';
+        }
+        if (!$target->isActive()) {
+            return 'target_inactive';
         }
         $currentRank = RoleHierarchy::rank($current->getRole());
         $targetRank = RoleHierarchy::rank($target->getRole());

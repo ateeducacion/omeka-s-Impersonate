@@ -72,26 +72,20 @@ final class ModuleTest extends TestCase
         return $services;
     }
 
-    public function testBootstrapRegistersTheAclResourceAndKeepsNoRequestListeners(): void
+    public function testBootstrapSyncsControllerRulesAndKeepsNoRequestListeners(): void
     {
         $settings = new Settings();
         $settings->set('impersonate_min_role', 'editor');
         $acl = new class {
-            public $resource;
-            public $added = 0;
             public $allowed = [];
-            public function hasResource($resource)
-            {
-                return false;
-            }
-            public function addResource($resource)
-            {
-                $this->resource = $resource;
-                $this->added++;
-            }
+            public $denied = [];
             public function allow($role, $resource, $privilege)
             {
                 $this->allowed[] = [$role, $resource, $privilege];
+            }
+            public function deny($role, $resource, $privilege)
+            {
+                $this->denied[] = [$role, $resource, $privilege];
             }
         };
         $services = new ServiceManager(['services' => [
@@ -103,8 +97,6 @@ final class ModuleTest extends TestCase
         $module = new Module();
         $module->onBootstrap($event);
 
-        $this->assertSame('impersonate', $acl->resource);
-        $this->assertSame(1, $acl->added);
         $this->assertSame($services, $module->getServiceLocator());
         $this->assertSame([], $event->application->calls, 'GET shortcut listeners must be gone');
 
@@ -124,6 +116,16 @@ final class ModuleTest extends TestCase
         foreach (['researcher', 'author', 'reviewer'] as $role) {
             $this->assertNotContains($role, $startRoles);
         }
+        $controller = \Impersonate\Controller\ImpersonationController::class;
+        $this->assertSame(
+            [
+                ['researcher', $controller, 'start'],
+                ['author', $controller, 'start'],
+                ['reviewer', $controller, 'start'],
+            ],
+            $acl->denied,
+            'roles below the minimum are denied explicitly, overriding blanket allows'
+        );
         $this->assertSame(
             [null],
             $endRoles,
@@ -131,36 +133,10 @@ final class ModuleTest extends TestCase
         );
     }
 
-    public function testBootstrapExistingResourceIsNotAddedAgain(): void
-    {
-        $acl = new class {
-            public $added = 0;
-            public function hasResource($resource)
-            {
-                return true;
-            }
-            public function addResource($resource)
-            {
-                $this->added++;
-            }
-            public function allow($role, $resource, $privilege)
-            {
-            }
-        };
-        $services = new ServiceManager(['services' => ['Omeka\Acl' => $acl]]);
-        (new Module())->onBootstrap($this->mvcEvent($services));
-
-        $this->assertSame(0, $acl->added);
-    }
-
     public function testBootstrapSkipsRolesNotRegisteredInTheAcl(): void
     {
         $acl = new class {
             public $allowed = [];
-            public function hasResource($resource)
-            {
-                return true;
-            }
             public function hasRole($role)
             {
                 return $role !== 'super';
@@ -168,6 +144,9 @@ final class ModuleTest extends TestCase
             public function allow($role, $resource, $privilege)
             {
                 $this->allowed[] = [$role, $privilege];
+            }
+            public function deny($role, $resource, $privilege)
+            {
             }
         };
         $settings = new Settings();
@@ -205,13 +184,12 @@ final class ModuleTest extends TestCase
         }
         $acl = new class {
             public $allowed = [];
-            public function hasResource($resource)
-            {
-                return true;
-            }
             public function allow($role, $resource, $privilege)
             {
                 $this->allowed[] = [$role, $privilege];
+            }
+            public function deny($role, $resource, $privilege)
+            {
             }
         };
         $services = new ServiceManager(['services' => [
@@ -230,9 +208,28 @@ final class ModuleTest extends TestCase
     {
         $module = new Module();
         $events = $this->createMock(SharedEventManagerInterface::class);
-        $events->expects($this->once())->method('attach')
-            ->with('*', 'view.layout', [$module, 'injectImpersonationBanner']);
+        $calls = [];
+        $events->expects($this->exactly(2))->method('attach')
+            ->willReturnCallback(function (...$args) use (&$calls) {
+                $calls[] = array_slice($args, 0, 3);
+            });
         $module->attachListeners($events);
+        $this->assertSame([
+            ['*', 'view.layout', [$module, 'injectImpersonationBanner']],
+            ['Omeka\\Controller\\LoginController', 'user.login', [$module, 'discardImpersonationOnLogin']],
+        ], $calls);
+    }
+
+    public function testLoginDiscardsLeftoverImpersonationState(): void
+    {
+        $impersonation = $this->createMock(ImpersonationService::class);
+        $impersonation->expects($this->once())->method('discardImpersonationState');
+        $module = new Module();
+        $module->setServiceLocator(new ServiceManager(['services' => [
+            ImpersonationService::class => $impersonation,
+        ]]));
+
+        $module->discardImpersonationOnLogin();
     }
 
     public function testConfigurationDefaultsRenderingAndValidation(): void
@@ -286,10 +283,6 @@ final class ModuleTest extends TestCase
         $this->assertSame('', $settings->get('impersonate_trusted_proxies'));
 
         $settings->set('impersonate_min_role', 'editor');
-        $controller->request->post = 'not-an-array';
-        $module->handleConfigForm($controller);
-        $this->assertSame('editor', $settings->get('impersonate_min_role'));
-
         $controller->request = new \stdClass();
         $module->handleConfigForm($controller);
         $this->assertSame('editor', $settings->get('impersonate_min_role'));

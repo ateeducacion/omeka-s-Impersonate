@@ -36,11 +36,16 @@ Impersonate lets trusted staff sign in as another user to reproduce issues or pr
   with `Allow: POST`.
 - **Fail-closed roles.** Roles not known to the module cannot start or be
   impersonated. A missing, empty, non-string or unknown configured minimum role
-  falls back to `global_admin`.
+  falls back to `global_admin`. Who may impersonate is decided only by role
+  rank against the configured minimum; ACL grants do not widen it (Omeka grants
+  `site_admin` a blanket allow), and roles below the minimum are explicitly
+  denied the start action. Deactivated users cannot be impersonated.
 - **Authoritative restoration.** The original administrator is looked up by user
   id in the database, never restored from a role string stored in the session.
   If the original account was deleted or deactivated, the impersonation session
-  is discarded and the user must sign in again.
+  is discarded and the user must sign in again. Ending only works while the
+  signed-in user is the impersonated user recorded in the session; leftover
+  state from another identity is discarded instead, and every login clears it.
 - **Nested sessions are rejected.** A rejected attempt leaves the authenticated
   identity and both original/impersonated session records untouched.
 - **Audit logging.** Structured events are sent to Omeka's PSR-3 logger
@@ -84,6 +89,8 @@ Impersonate lets trusted staff sign in as another user to reproduce issues or pr
   impersonating, including public pages.
 - Existing `impersonate_min_role` settings with an unknown value are treated as
   `global_admin`.
+- The `impersonate` ACL resource and its `manage_impersonation` privilege were
+  removed: granting it no longer has any effect. Configure the minimum role instead.
 
 ## Playground demo data
 
@@ -96,9 +103,9 @@ The bundled [`blueprint.json`](./blueprint.json) is prepared for browser-based t
 
 ## Permissions & compatibility
 
-- Registers resource `impersonate` with privilege `manage_impersonation`.
-- The start route is allowed for the configured minimum role and above; the end
-  route is allowed for any role so an impersonated user can always return.
+- The start route is allowed for the configured minimum role and above and
+  denied to the roles below it; the end route is allowed for any role so an
+  impersonated user can always return.
 - Omeka S 4.x and PHP 8.3, 8.4 and 8.5.
 
 ## Local Development with Docker

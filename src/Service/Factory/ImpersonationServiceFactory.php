@@ -40,7 +40,6 @@ class ImpersonationServiceFactory implements FactoryInterface
         return new ImpersonationService(
             $container->get('Omeka\\AuthenticationService'),
             $container->get('Omeka\\EntityManager'),
-            $container->get('Omeka\\Acl'),
             $sessionManager,
             $container->get('Omeka\\Settings'),
             new ImpersonationAuditLogger($logger)
