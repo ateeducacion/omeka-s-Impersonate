@@ -14,6 +14,7 @@ use Laminas\Session\SessionManager;
 use Laminas\Validator\Csrf;
 use Omeka\Entity\User;
 use Omeka\Mvc\Exception\PermissionDeniedException;
+use Omeka\Permissions\Acl;
 use Omeka\Settings\Settings;
 
 class ImpersonationService
@@ -52,6 +53,7 @@ class ImpersonationService
     private array $csrfContainers = [];
     private ImpersonationAuditLogger $auditLogger;
     private ?ActiveImpersonationGrants $grants = null;
+    private ?Acl $acl;
 
     public function __construct(
         AuthenticationService $authenticationService,
@@ -59,7 +61,8 @@ class ImpersonationService
         SessionManager $sessionManager,
         $settings = null,
         ?ImpersonationAuditLogger $auditLogger = null,
-        ?ActiveImpersonationGrants $grants = null
+        ?ActiveImpersonationGrants $grants = null,
+        ?Acl $acl = null
     ) {
         $this->authenticationService = $authenticationService;
         $this->entityManager = $entityManager;
@@ -69,6 +72,19 @@ class ImpersonationService
         }
         $this->auditLogger = $auditLogger ?? new ImpersonationAuditLogger();
         $this->grants = $grants;
+        $this->acl = $acl;
+    }
+
+    /**
+     * A role RoleHierarchy ranks, or one another module registers in the ACL
+     * (IsolatedSites' site_editor, for example). A removed, retired or
+     * misspelled role is neither, and fails closed; so does every custom role
+     * when no ACL is given.
+     */
+    private function isRecognizedTargetRole(string $role): bool
+    {
+        return RoleHierarchy::isKnown($role)
+            || ($role !== '' && $this->acl !== null && $this->acl->hasRole($role));
     }
 
     public function currentUser(): ?User
@@ -105,7 +121,7 @@ class ImpersonationService
 
         $currentRole = $current->getRole();
         $targetRole = $target->getRole();
-        if (!RoleHierarchy::isKnown($currentRole)) {
+        if (!RoleHierarchy::isKnown($currentRole) || !$this->isRecognizedTargetRole($targetRole)) {
             return false;
         }
 
@@ -506,7 +522,7 @@ class ImpersonationService
 
         $originalRole = $original->getRole();
         $currentRole = $current->getRole();
-        if (!RoleHierarchy::isKnown($originalRole)) {
+        if (!RoleHierarchy::isKnown($originalRole) || !$this->isRecognizedTargetRole($currentRole)) {
             return 'unknown_role';
         }
         if (RoleHierarchy::rank($originalRole) < RoleHierarchy::rank($this->minimumRole())) {
@@ -618,9 +634,7 @@ class ImpersonationService
 
     private function startDenialReason(User $target, User $current): string
     {
-        if (!RoleHierarchy::isKnown($target->getRole())
-            && !RoleHierarchy::outranks($current->getRole(), $target->getRole())
-        ) {
+        if (!$this->isRecognizedTargetRole($target->getRole())) {
             return 'unknown_target_role';
         }
         if ($target === $current || $target->getId() === $current->getId()) {

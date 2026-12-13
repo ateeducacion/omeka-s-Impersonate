@@ -49,7 +49,8 @@ class ImpersonationServiceFactory implements FactoryInterface
             $sessionManager,
             $container->get('Omeka\\Settings'),
             new ImpersonationAuditLogger($logger),
-            new ActiveImpersonationGrants($container->get('Omeka\\Connection'))
+            new ActiveImpersonationGrants($container->get('Omeka\\Connection')),
+            $container->get('Omeka\\Acl')
         );
     }
 }

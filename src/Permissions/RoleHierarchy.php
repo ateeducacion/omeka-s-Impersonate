@@ -9,8 +9,11 @@ use Impersonate\Module;
 /**
  * Single source of truth for the Omeka S role hierarchy used by this module.
  *
- * Roles that are not listed here are rejected by the authorization checks; an
- * unknown role must never be treated as a low-privileged role.
+ * A role that is not listed here is never treated as a low-privileged role. It
+ * may never impersonate, and only global_admin and super outrank it.
+ * ImpersonationService also requires such a target role to be registered in
+ * Omeka's ACL (a role another module adds), so an unknown, removed or
+ * misspelled role still fails closed.
  */
 final class RoleHierarchy
 {
@@ -60,8 +63,9 @@ final class RoleHierarchy
 
     /**
      * A role this class does not list (one added by another module, such as
-     * IsolatedSites' site_editor) cannot be ranked: only global_admin and
-     * super, which Omeka grants every permission, outrank it.
+     * IsolatedSites' site_editor) cannot be ranked against Omeka's roles, and
+     * inheriting from editor does not bound its privileges: only global_admin
+     * and super outrank it. Whether the role exists is the caller's check.
      */
     public static function outranks(string $higher, string $lower): bool
     {
