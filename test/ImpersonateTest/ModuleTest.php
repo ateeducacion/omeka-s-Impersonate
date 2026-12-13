@@ -486,6 +486,31 @@ final class ModuleTest extends TestCase
         $this->assertSame(200, $event->getResponse()->status);
     }
 
+    /** @dataProvider requestKinds */
+    public function testRevalidationNeverLetsARequestContinueWhenTheCleanupFails(array $params): void
+    {
+        $service = $this->createMock(ImpersonationService::class);
+        $service->method('enforceSessionInvariants')
+            ->willThrowException(new \RuntimeException('The session could not be invalidated and was destroyed.'));
+        $event = $this->dispatchEvent($params, $service);
+        $module = new Module();
+        $module->setServiceLocator($event->getApplication()->getServiceManager());
+
+        $response = $module->revalidateImpersonation($event);
+
+        $this->assertSame($event->getResponse(), $response, 'returning the response short-circuits the dispatch');
+        $this->assertSame(500, $response->status);
+        $this->assertSame('The session could not be secured. Please sign in again.', $response->content);
+    }
+
+    public static function requestKinds(): array
+    {
+        return [
+            'admin' => [['__ADMIN__' => true, 'controller' => 'Omeka\Controller\Admin\Index']],
+            'public' => [['controller' => 'Omeka\Controller\Site\Page']],
+        ];
+    }
+
     public function testRevalidationSkipsKeyAuthenticatedApiRequests(): void
     {
         $service = $this->createMock(ImpersonationService::class);

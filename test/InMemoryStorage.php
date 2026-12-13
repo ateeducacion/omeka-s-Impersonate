@@ -17,15 +17,25 @@ final class InMemoryStorage implements StorageInterface
     public array $writes = [];
     /** Failure injection: make the next writes throw. */
     public bool $failWrites = false;
+    /** Failure injection: make reads throw. */
+    public bool $failReads = false;
+    /** Failure injection: make clear() throw. */
+    public bool $failClears = false;
 
     public function isEmpty(): bool
     {
+        if ($this->failReads) {
+            throw new \RuntimeException('authentication storage unavailable');
+        }
         return $this->data === null;
     }
 
     /** @return mixed|null */
     public function read()
     {
+        if ($this->failReads) {
+            throw new \RuntimeException('authentication storage unavailable');
+        }
         return $this->data;
     }
 
@@ -41,6 +51,9 @@ final class InMemoryStorage implements StorageInterface
 
     public function clear(): void
     {
+        if ($this->failClears) {
+            throw new \RuntimeException('authentication storage unavailable');
+        }
         $this->data = null;
     }
 }

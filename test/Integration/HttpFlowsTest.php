@@ -21,6 +21,8 @@ final class HttpFlowsTest extends IntegrationTestCase
     private int $logOffset;
     /** @var string[] */
     private array $jars = [];
+    /** @var array<string, true> Session IDs the server handed out or the test created. */
+    private array $sessionIds = [];
 
     protected function setUp(): void
     {
@@ -37,7 +39,16 @@ final class HttpFlowsTest extends IntegrationTestCase
         foreach ($this->jars as $jar) {
             @unlink($jar);
         }
+        foreach (array_keys($this->sessionIds) as $id) {
+            $this->connection()->delete('session', ['id' => $id]);
+        }
         parent::tearDown();
+    }
+
+    private static function cookieName(): string
+    {
+        // Omeka names its session cookie after the installation path.
+        return md5(OMEKA_PATH);
     }
 
     private static function baseUrl(): string
@@ -50,16 +61,36 @@ final class HttpFlowsTest extends IntegrationTestCase
         return $this->jars[] = tempnam(sys_get_temp_dir(), 'impersonate-jar');
     }
 
-    /** @return array{status: int, location: string, body: string} */
+    /**
+     * Sends a request with a cookie jar, as a browser would.
+     *
+     * @return array{status: int, location: string, body: string}
+     */
     private function request(string $jar, string $method, string $path, array $post = []): array
     {
+        return $this->send([CURLOPT_COOKIEJAR => $jar, CURLOPT_COOKIEFILE => $jar], $method, $path, $post);
+    }
+
+    /**
+     * Sends exactly this session cookie in a Cookie header, whatever the host
+     * and port, as an attacker replaying a stolen cookie would.
+     *
+     * @return array{status: int, location: string, body: string}
+     */
+    private function replay(string $sessionId, string $method, string $path): array
+    {
+        $this->assertNotSame('', $sessionId);
+        return $this->send([CURLOPT_COOKIE => self::cookieName() . '=' . $sessionId], $method, $path);
+    }
+
+    /** @return array{status: int, location: string, body: string} */
+    private function send(array $options, string $method, string $path, array $post = []): array
+    {
         $handle = curl_init(self::baseUrl() . $path);
-        curl_setopt_array($handle, [
+        curl_setopt_array($handle, $options + [
             CURLOPT_RETURNTRANSFER => true,
             CURLOPT_HEADER => true,
             CURLOPT_FOLLOWLOCATION => false,
-            CURLOPT_COOKIEJAR => $jar,
-            CURLOPT_COOKIEFILE => $jar,
             CURLOPT_CUSTOMREQUEST => $method,
         ]);
         if ($method === 'POST') {
@@ -71,6 +102,12 @@ final class HttpFlowsTest extends IntegrationTestCase
         curl_close($handle);
         $headers = substr($raw, 0, $headerSize);
         preg_match('/^Location:\s*(\S+)/mi', $headers, $location);
+        preg_match_all('/^Set-Cookie:\s*' . self::cookieName() . '=([^;\s]+)/mi', $headers, $issued);
+        foreach ($issued[1] as $id) {
+            if ($id !== 'deleted') {
+                $this->sessionIds[$id] = true;
+            }
+        }
         return [
             'status' => (int) $status,
             'location' => (string) parse_url($location[1] ?? '', PHP_URL_PATH),
@@ -98,11 +135,11 @@ final class HttpFlowsTest extends IntegrationTestCase
     {
         foreach (file($jar) as $line) {
             $fields = explode("\t", trim($line));
-            if (count($fields) === 7 && $fields[5] === md5('/var/www/html')) {
+            if (count($fields) === 7 && $fields[5] === self::cookieName()) {
                 return $fields[6];
             }
         }
-        return '';
+        $this->fail('The cookie jar holds no Omeka session cookie.');
     }
 
     /** @return array<int, string> Switch controls on Admin > Users, target id => start token. */
@@ -168,6 +205,27 @@ final class HttpFlowsTest extends IntegrationTestCase
         $this->assertNull($this->endToken($login));
     }
 
+    /** A replayed session cookie carries no identity at all. */
+    private function assertReplayIsSignedOut(string $sessionId): void
+    {
+        $admin = $this->replay($sessionId, 'GET', '/admin');
+        $this->assertSame(302, $admin['status']);
+        $this->assertSame('/login', $admin['location']);
+        $this->assertNull($this->endToken($this->replay($sessionId, 'GET', '/s/demo')));
+    }
+
+    /**
+     * Positive control for the replay helper: the live cookie, sent the same
+     * way, is still signed in. Without it, a cookie that never reached the
+     * server would make every replay test pass.
+     */
+    private function assertReplayIsSignedIn(string $sessionId, bool $impersonating): void
+    {
+        $admin = $this->replay($sessionId, 'GET', '/admin');
+        $this->assertSame(200, $admin['status'], 'the replayed cookie reaches the server');
+        $this->assertSame($impersonating, $this->endToken($admin) !== null);
+    }
+
     public function testSwitchControlsAreRenderedOnlyForUsersTheServerAllows(): void
     {
         $ids = [];
@@ -212,9 +270,12 @@ final class HttpFlowsTest extends IntegrationTestCase
     {
         $jar = $this->login('admin@example.com');
         $adminCookie = $this->sessionCookie($jar);
+        $this->assertReplayIsSignedIn($adminCookie, false);
         $this->startImpersonating($jar, 'editor@example.com');
         $impersonatedCookie = $this->sessionCookie($jar);
         $this->assertNotSame($adminCookie, $impersonatedCookie);
+        $this->assertReplayIsSignedIn($impersonatedCookie, true);
+        $this->assertReplayIsSignedOut($adminCookie);
 
         $public = $this->request($jar, 'GET', '/s/demo');
         $this->assertSame(200, $public['status']);
@@ -224,17 +285,13 @@ final class HttpFlowsTest extends IntegrationTestCase
         $end = $this->request($jar, 'POST', '/impersonate/end', ['csrf' => $endToken]);
         $this->assertSame(302, $end['status']);
         $this->assertSame('/admin/user', $end['location']);
-        $this->assertNotSame($impersonatedCookie, $this->sessionCookie($jar));
+        $restoredCookie = $this->sessionCookie($jar);
+        $this->assertNotSame($impersonatedCookie, $restoredCookie);
         $this->assertNotEmpty($this->switchControls($jar), 'the administrator is back');
 
+        $this->assertReplayIsSignedIn($restoredCookie, false);
         foreach ([$adminCookie, $impersonatedCookie] as $oldCookie) {
-            $replay = $this->newJar();
-            file_put_contents($replay, sprintf(
-                "localhost\tFALSE\t/\tFALSE\t0\t%s\t%s\n",
-                md5('/var/www/html'),
-                $oldCookie
-            ));
-            $this->assertSignedOut($replay);
+            $this->assertReplayIsSignedOut($oldCookie);
         }
 
         $admin = $this->user('admin@example.com')->getId();
@@ -345,6 +402,58 @@ final class HttpFlowsTest extends IntegrationTestCase
         $this->assertIsArray(json_decode($api['body'], true));
         $this->assertSignedOut($jar);
         $this->assertEvent('impersonation.terminated', ['reason' => 'original_account_inactive']);
+    }
+
+    /** @return array<string, array{bool}> */
+    public static function foreignSessions(): array
+    {
+        return [
+            'session ID rotated outside the module' => [true],
+            'state copied into another session' => [false],
+        ];
+    }
+
+    /**
+     * The impersonation is bound to the session it was started in: the same
+     * stored data under another session ID is terminated, and the
+     * administrator is never restored from it.
+     *
+     * @dataProvider foreignSessions
+     */
+    public function testImpersonationOnlyWorksInTheSessionThatStartedIt(bool $moved): void
+    {
+        $jar = $this->login('admin@example.com');
+        $this->startImpersonating($jar, 'editor@example.com');
+        $original = $this->sessionCookie($jar);
+        $this->assertReplayIsSignedIn($original, true);
+
+        $foreign = bin2hex(random_bytes(16));
+        $this->sessionIds[$foreign] = true;
+        $data = $this->connection()->fetchOne('SELECT data FROM session WHERE id = ?', [$original]);
+        $this->assertNotFalse($data);
+        if ($moved) {
+            $this->connection()->update('session', ['id' => $foreign], ['id' => $original]);
+        } else {
+            $this->connection()->insert('session', ['id' => $foreign, 'data' => $data, 'modified' => time()]);
+        }
+
+        $admin = $this->replay($foreign, 'GET', '/admin/user');
+        $this->assertSame(302, $admin['status']);
+        $this->assertSame('/login', $admin['location']);
+        $this->assertReplayIsSignedOut($foreign);
+        $end = $this->replay($foreign, 'POST', '/impersonate/end');
+        $this->assertSame(302, $end['status'], 'no way back to the administrator');
+        $this->assertSame('/login', $end['location']);
+        $terminated = $this->assertEvent('impersonation.terminated', ['reason' => 'session_mismatch']);
+        $this->assertSame($this->user('admin@example.com')->getId(), $terminated['original_admin_id']);
+        foreach ($this->auditEventsSince(self::logPath(), $this->logOffset) as $record) {
+            $this->assertStringNotContainsString($original, $record['line']);
+            $this->assertStringNotContainsString($foreign, $record['line']);
+        }
+
+        if (!$moved) {
+            $this->assertReplayIsSignedIn($original, true);
+        }
     }
 
     public function testKeyAuthenticatedApiRequestsLeaveTheImpersonationAlone(): void

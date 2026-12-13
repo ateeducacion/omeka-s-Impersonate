@@ -12,15 +12,28 @@ use Omeka\Mvc\Application;
 use PHPUnit\Framework\TestCase;
 
 /**
- * Boots the real Omeka application once and restores every user and setting a
- * test changes, so the shared installation is left as it was found.
+ * Boots the real Omeka application once. Tests run only in the disposable
+ * environment (see bootstrap.php), which is thrown away after each run; within
+ * a run, the fixture users and the module settings a test changes are put back
+ * so tests stay independent. Nothing else is touched.
  */
 abstract class IntegrationTestCase extends TestCase
 {
+    /** The blueprint.json users the tests sign in as or change. */
+    protected const FIXTURE_USERS = [
+        'admin@example.com',
+        'siteadmin@example.com',
+        'editor@example.com',
+        'author@example.com',
+        'reviewer@example.com',
+        'researcher@example.com',
+    ];
+    private const MODULE_SETTINGS = ['impersonate_min_role', 'impersonate_trusted_proxies'];
+
     private static ?ServiceLocatorInterface $services = null;
     /** @var array<string, mixed> */
     private array $settingsBackup = [];
-    /** @var array<int, array{role: string, is_active: int}> */
+    /** @var array<string, array{role: string, is_active: int}> */
     private array $usersBackup = [];
 
     protected static function services(): ServiceLocatorInterface
@@ -44,21 +57,29 @@ abstract class IntegrationTestCase extends TestCase
 
     protected function setUp(): void
     {
-        foreach ($this->connection()->fetchAllAssociative('SELECT id, role, is_active FROM user') as $row) {
-            $this->usersBackup[(int) $row['id']] = ['role' => $row['role'], 'is_active' => (int) $row['is_active']];
+        $rows = $this->connection()->fetchAllAssociative(
+            'SELECT email, role, is_active FROM user WHERE email IN (?)',
+            [self::FIXTURE_USERS],
+            [Connection::PARAM_STR_ARRAY]
+        );
+        $this->assertCount(count(self::FIXTURE_USERS), $rows, 'the blueprint fixtures are loaded');
+        foreach ($rows as $row) {
+            $this->usersBackup[$row['email']] = ['role' => $row['role'], 'is_active' => (int) $row['is_active']];
         }
-        foreach (['impersonate_min_role', 'impersonate_trusted_proxies'] as $id) {
+        foreach (self::MODULE_SETTINGS as $id) {
             $this->settingsBackup[$id] = $this->connection()->fetchOne('SELECT value FROM setting WHERE id = ?', [$id]);
         }
     }
 
     protected function tearDown(): void
     {
-        foreach ($this->usersBackup as $id => $row) {
-            $this->connection()->update('user', $row, ['id' => $id]);
+        foreach ($this->usersBackup as $email => $row) {
+            $this->connection()->update('user', $row, ['email' => $email]);
         }
         foreach ($this->settingsBackup as $id => $value) {
-            $this->connection()->update('setting', ['value' => $value], ['id' => $id]);
+            if ($value !== false) {
+                $this->connection()->update('setting', ['value' => $value], ['id' => $id]);
+            }
         }
         $this->entityManager()->clear();
     }
@@ -70,15 +91,17 @@ abstract class IntegrationTestCase extends TestCase
         return $user;
     }
 
-    /** Changes a user directly in the database, as another administrator would. */
+    /** Changes a fixture user directly in the database, as another administrator would. */
     protected function updateUser(string $email, array $values): void
     {
+        $this->assertContains($email, self::FIXTURE_USERS);
         $this->connection()->update('user', $values, ['email' => $email]);
         $this->entityManager()->clear();
     }
 
     protected function setSetting(string $id, $value): void
     {
+        $this->assertContains($id, self::MODULE_SETTINGS);
         $this->connection()->update('setting', ['value' => json_encode($value)], ['id' => $id]);
     }
 

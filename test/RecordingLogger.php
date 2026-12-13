@@ -11,6 +11,8 @@ final class RecordingLogger
 {
     /** @var array<int, array{level: string, message: string, context: array}> */
     public array $records = [];
+    /** Runs before each record; may inspect state or throw to simulate a failing logger. */
+    public ?\Closure $beforeRecord = null;
 
     public function info($message, array $context = []): void
     {
@@ -34,6 +36,9 @@ final class RecordingLogger
 
     private function record(string $level, $message, array $context): void
     {
+        if ($this->beforeRecord) {
+            ($this->beforeRecord)();
+        }
         // The message is "<event> <json payload>"; split it so tests can
         // assert the event and the payload that a file log actually persists.
         [$event, $json] = array_pad(explode(' ', (string) $message, 2), 2, '');
