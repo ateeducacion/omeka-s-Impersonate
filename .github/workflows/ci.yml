@@ -14,6 +14,8 @@ on:
       - '*'
     branches:
       - '*' 
+  # Manual runs also execute the optional mutation-testing job.
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -73,3 +75,93 @@ jobs:
           files: coverage.xml
           disable_search: true
           fail_ci_if_error: true
+
+  # Real Omeka S 4.2.1 (PHP 8.4) in a disposable docker compose stack: the
+  # module's sessions, CSRF tokens, authentication and audit log against the
+  # real framework. No secrets needed; the stack is always removed.
+  integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: PHP setup
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          coverage: none
+          tools: composer
+
+      - name: Install dependencies
+        run: composer install --no-interaction --prefer-dist
+
+      # Prints redacted container and application logs when it fails.
+      - name: Run integration tests
+        run: make test-integration
+
+      - name: Remove the test environment
+        if: always()
+        run: make integration-down
+
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: PHP setup
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          coverage: none
+          tools: composer
+
+      - name: Install dependencies
+        run: |
+          composer install --no-interaction --prefer-dist
+          npm ci --no-audit --no-fund
+          npx playwright install --with-deps chromium
+
+      - name: Run browser tests
+        run: make test-e2e
+
+      - name: Remove the test environment
+        if: always()
+        run: make integration-down
+
+  # Optional: run it from the Actions tab. It reports the score and has no gate.
+  mutation:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: PHP setup
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          coverage: pcov
+          tools: composer
+
+      - name: Install dependencies
+        run: composer install --no-interaction --prefer-dist
+
+      - name: Run Infection
+        run: make mutation
+
+      - name: Summarize
+        if: always()
+        run: cat build/infection/summary.log >> "$GITHUB_STEP_SUMMARY" || true

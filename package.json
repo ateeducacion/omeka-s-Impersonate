@@ -1,0 +1,10 @@
+{
+  "private": true,
+  "description": "Development tooling only (browser tests, `make test-e2e`); not part of the module package.",
+  "scripts": {
+    "test:e2e": "playwright test -c test/e2e"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.66.0"
+  }
+}

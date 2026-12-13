@@ -146,11 +146,68 @@ test:
 	@echo "Running unit tests..."
 	"vendor/bin/phpunit" -c test/phpunit.xml
 
-# Integration tests inside the running docker-compose stack (make up). They need
-# Omeka logging enabled; see "Integration tests" in the README.
+# Disposable Omeka S 4.2.1 environment for the integration and browser tests
+# (test/Integration/docker-compose.yml). Its own project name keeps it apart from
+# the development stack; its containers and volumes are removed after each run.
+INTEGRATION_PROJECT ?= impersonate-integration
+INTEGRATION_PORT ?= 8081
+INTEGRATION_COMPOSE = IMPERSONATE_TEST_PORT=$(INTEGRATION_PORT) docker compose -p $(INTEGRATION_PROJECT) \
+	-f docker-compose.yml -f test/Integration/docker-compose.yml
+INTEGRATION_EXEC = $(INTEGRATION_COMPOSE) exec -T -w /var/www/html/volume/modules/Impersonate omekas
+INTEGRATION_UP = $(INTEGRATION_COMPOSE) up --detach --wait --wait-timeout 900
+INTEGRATION_CLEANUP = trap '$(INTEGRATION_COMPOSE) down --volumes --remove-orphans >/dev/null 2>&1' EXIT
+# Keep session IDs, CSRF tokens and hashes (long runs of [0-9a-v]) and any printed
+# password out of shared logs.
+REDACT = sed -E -e 's/[0-9a-v]{26,}/[redacted]/g' -e 's/([Pp]assword[^:=]*[:=]).*/\1 [redacted]/'
+
+.PHONY: integration-up integration-down integration-logs test-integration test-e2e mutation
+
+# Start the disposable environment and wait for its health check (for debugging)
+integration-up: check-docker
+	$(INTEGRATION_UP)
+
+# Remove the disposable environment, volumes included
+integration-down: check-docker
+	$(INTEGRATION_COMPOSE) down --volumes --remove-orphans
+
+# Container and Omeka application logs, redacted
+integration-logs:
+	-@$(INTEGRATION_COMPOSE) logs --no-color --tail 300 omekas | $(REDACT)
+	-@$(INTEGRATION_EXEC) tail -n 200 /var/www/html/logs/application.log | $(REDACT)
+
+# Integration tests against a fresh disposable environment, always removed afterwards
 test-integration: check-docker
-	docker compose exec -T -w /var/www/html/volume/modules/Impersonate omekas \
-		php vendor/bin/phpunit -c test/phpunit.integration.xml
+	@$(INTEGRATION_CLEANUP); \
+	$(INTEGRATION_UP) \
+		&& $(INTEGRATION_EXEC) php vendor/bin/phpunit -c test/phpunit.integration.xml --do-not-cache-result \
+		|| { status=$$?; $(MAKE) --no-print-directory integration-logs; exit $$status; }
+
+# Browser tests (Playwright, Chromium) against a fresh disposable environment.
+# First time: npm ci && npx playwright install chromium
+test-e2e: check-docker
+	@test -d node_modules/@playwright/test || { echo "Run: npm ci && npx playwright install chromium"; exit 1; }
+	@$(INTEGRATION_CLEANUP); \
+	$(INTEGRATION_UP) \
+		&& E2E_BASE_URL=http://localhost:$(INTEGRATION_PORT) E2E_DB_CONTAINER=$(INTEGRATION_PROJECT)-mariadb-1 \
+			npx playwright test -c test/e2e \
+		|| { status=$$?; $(MAKE) --no-print-directory integration-logs; exit $$status; }
+
+# Mutation testing with a pinned, checksum-verified Infection phar (kept in build/,
+# never committed). Needs PCOV or Xdebug. Reports go to build/infection/.
+INFECTION_VERSION = 0.35.15
+INFECTION_SHA256 = 3332e52a23bacbd8dccb1311d148d7ff588e41dd59ca1a53d0a251e22812ee18
+INFECTION_PHAR = build/infection-$(INFECTION_VERSION).phar
+
+$(INFECTION_PHAR):
+	@mkdir -p build
+	curl -fsSL -o $@.download \
+		https://github.com/infection/infection/releases/download/$(INFECTION_VERSION)/infection.phar
+	@php -r 'exit(hash_file("sha256", $$argv[1]) === $$argv[2] ? 0 : 1);' $@.download $(INFECTION_SHA256) \
+		|| { rm -f $@.download; echo "Infection checksum mismatch"; exit 1; }
+	@mv $@.download $@
+
+mutation: $(INFECTION_PHAR)
+	php -d pcov.enabled=1 -d memory_limit=1G $(INFECTION_PHAR) --threads=2 --with-uncovered --no-interaction
 
 # Display help with available commands
 help:
@@ -172,7 +229,11 @@ help:
 	@echo ""
 	@echo "Testing:"
 	@echo "  test              - Run unit tests with PHPUnit"
-	@echo "  test-integration  - Run integration tests in the docker-compose stack"
+	@echo "  test-coverage     - Run unit tests with coverage (90% line gate)"
+	@echo "  test-integration  - Run integration tests in a disposable Omeka S 4.2.1 stack"
+	@echo "  test-e2e          - Run browser tests (Playwright) in a disposable stack"
+	@echo "  mutation          - Run Infection mutation testing (no score gate)"
+	@echo "  integration-up    - Start the disposable test stack (integration-down removes it)"
 	@echo ""
 	@echo "Packaging:"
 	@echo "  package           - Generate a .zip package of the module with version tag"
