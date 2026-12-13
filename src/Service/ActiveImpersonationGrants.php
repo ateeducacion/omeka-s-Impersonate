@@ -11,6 +11,11 @@ use Doctrine\DBAL\Connection;
  * fingerprint it is bound to, kept in Omeka's user_setting table under the
  * administrator's user ID.
  *
+ * The SQL runs on MySQL/MariaDB and on the SQLite support of Omeka S builds
+ * such as the Omeka S Playground. The value is compared byte for byte
+ * through HEX(): MySQL's unicode_ci collation would ignore case, and SQLite
+ * has no BINARY operator.
+ *
  * Every operation is a single SQL statement on the row itself, never a read
  * followed by a write and never Omeka's per-request settings cache: whether a
  * grant was consumed or revoked is decided by the database, so of two
@@ -40,7 +45,7 @@ class ActiveImpersonationGrants
     public function isCurrent(int $userId, string $binding): bool
     {
         return (int) $this->connection->fetchOne(
-            'SELECT COUNT(*) FROM user_setting WHERE id = ? AND user_id = ? AND BINARY value = ?',
+            'SELECT COUNT(*) FROM user_setting WHERE id = ? AND user_id = ? AND HEX(value) = HEX(?)',
             [self::SETTING_ID, $userId, $this->encode($binding)]
         ) === 1;
     }
@@ -53,7 +58,7 @@ class ActiveImpersonationGrants
     public function consume(int $userId, string $binding): bool
     {
         return (int) $this->connection->executeStatement(
-            'DELETE FROM user_setting WHERE id = ? AND user_id = ? AND BINARY value = ?',
+            'DELETE FROM user_setting WHERE id = ? AND user_id = ? AND HEX(value) = HEX(?)',
             [self::SETTING_ID, $userId, $this->encode($binding)]
         ) === 1;
     }

@@ -40,19 +40,19 @@ final class ActiveImpersonationGrantsTest extends TestCase
                 ['impersonate_active_session', 7, $json],
             ],
             [
-                'SELECT COUNT(*) FROM user_setting WHERE id = ? AND user_id = ? AND BINARY value = ?',
+                'SELECT COUNT(*) FROM user_setting WHERE id = ? AND user_id = ? AND HEX(value) = HEX(?)',
                 ['impersonate_active_session', 7, $json],
             ],
             [
-                'SELECT COUNT(*) FROM user_setting WHERE id = ? AND user_id = ? AND BINARY value = ?',
+                'SELECT COUNT(*) FROM user_setting WHERE id = ? AND user_id = ? AND HEX(value) = HEX(?)',
                 ['impersonate_active_session', 7, $json],
             ],
             [
-                'DELETE FROM user_setting WHERE id = ? AND user_id = ? AND BINARY value = ?',
+                'DELETE FROM user_setting WHERE id = ? AND user_id = ? AND HEX(value) = HEX(?)',
                 ['impersonate_active_session', 7, $json],
             ],
             [
-                'DELETE FROM user_setting WHERE id = ? AND user_id = ? AND BINARY value = ?',
+                'DELETE FROM user_setting WHERE id = ? AND user_id = ? AND HEX(value) = HEX(?)',
                 ['impersonate_active_session', 7, $json],
             ],
         ], $connection->statements);
