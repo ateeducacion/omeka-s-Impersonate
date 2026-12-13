@@ -15,6 +15,7 @@ use Laminas\Validator\Csrf;
 use Omeka\Entity\User;
 use Omeka\Mvc\Exception\PermissionDeniedException;
 use Omeka\Settings\Settings;
+use Omeka\Settings\UserSettings;
 
 class ImpersonationService
 {
@@ -27,6 +28,14 @@ class ImpersonationService
      * (a login, another authentication module) breaks the binding.
      */
     public const SESSION_BINDING = 'session';
+    /**
+     * User setting of the original administrator that records the binding of
+     * their one active impersonation, outside the session. Omeka's database
+     * session handler has no locking: a request still running on a rotated or
+     * invalidated session writes its stale copy back and recreates it. Revoking
+     * this record on end, termination and login makes such a copy worthless.
+     */
+    public const ACTIVE_SESSION_SETTING = 'impersonate_active_session';
 
     public const CSRF_START = 'impersonate_start';
     public const CSRF_END = 'impersonate_end';
@@ -42,13 +51,15 @@ class ImpersonationService
     /** @var array<string, Container> */
     private array $csrfContainers = [];
     private ImpersonationAuditLogger $auditLogger;
+    private ?UserSettings $userSettings = null;
 
     public function __construct(
         AuthenticationService $authenticationService,
         EntityManagerInterface $entityManager,
         SessionManager $sessionManager,
         $settings = null,
-        ?ImpersonationAuditLogger $auditLogger = null
+        ?ImpersonationAuditLogger $auditLogger = null,
+        $userSettings = null
     ) {
         $this->authenticationService = $authenticationService;
         $this->entityManager = $entityManager;
@@ -57,6 +68,9 @@ class ImpersonationService
             $this->settings = $settings;
         }
         $this->auditLogger = $auditLogger ?? new ImpersonationAuditLogger();
+        if ($userSettings instanceof UserSettings) {
+            $this->userSettings = $userSettings;
+        }
     }
 
     public function currentUser(): ?User
@@ -171,6 +185,8 @@ class ImpersonationService
      */
     public function discardImpersonationState(): void
     {
+        // Omeka has already rotated the session ID when user.login fires.
+        $this->revokeActiveSession(false);
         $this->clearImpersonationState();
         $this->resetCsrfTokens();
     }
@@ -228,6 +244,8 @@ class ImpersonationService
         }
 
         try {
+            $binding = $this->sessionFingerprint();
+            $this->requireUserSettings()->set(self::ACTIVE_SESSION_SETTING, $binding, (int) $currentId);
             $session = $this->getSessionContainer();
             $session->offsetSet(self::SESSION_ORIGINAL, [
                 'user_id' => (int) $currentId,
@@ -236,7 +254,7 @@ class ImpersonationService
             $session->offsetSet(self::SESSION_IMPERSONATED, [
                 'user_id' => (int) $target->getId(),
                 'started_at' => (new DateTimeImmutable())->format(DATE_ATOM),
-                self::SESSION_BINDING => $this->sessionFingerprint(),
+                self::SESSION_BINDING => $binding,
             ]);
             $this->authenticationService->getStorage()->write($target);
             $this->resetCsrfTokens();
@@ -298,6 +316,8 @@ class ImpersonationService
             if (!$originalUser instanceof User) {
                 throw new \RuntimeException('The original account disappeared during the transition.');
             }
+            // Revoked first, so no copy of this session can be used again.
+            $this->revokeActiveSession();
             $this->rotateSessionId();
             $this->authenticationService->getStorage()->write($originalUser);
             $this->clearImpersonationState();
@@ -452,7 +472,46 @@ class ImpersonationService
         if (!RoleHierarchy::outranks($originalRole, $currentRole)) {
             return 'insufficient_privilege';
         }
+
+        // The server-side record must still name this session: it is revoked
+        // when the impersonation ends or is terminated, and replaced when the
+        // administrator starts another one.
+        $record = $this->requireUserSettings()->get(self::ACTIVE_SESSION_SETTING, null, $originalId);
+        if (!is_string($record) || !hash_equals($record, $binding)) {
+            return 'session_revoked';
+        }
         return null;
+    }
+
+    private function requireUserSettings(): UserSettings
+    {
+        if (!$this->userSettings instanceof UserSettings) {
+            throw new \RuntimeException('User settings are not available.');
+        }
+        return $this->userSettings;
+    }
+
+    /**
+     * Deletes the original administrator's active-session record if it still
+     * belongs to this state: a newer impersonation's record is left alone.
+     * Unless told otherwise, the state must also be in the session it was
+     * started in, so terminating a copy never ends the genuine session.
+     */
+    private function revokeActiveSession(bool $requireOwnSession = true): void
+    {
+        $originalId = $this->originalUserId();
+        $state = $this->getSessionContainer()->offsetGet(self::SESSION_IMPERSONATED);
+        $binding = is_array($state) ? ($state[self::SESSION_BINDING] ?? null) : null;
+        if ($originalId === null || !is_string($binding) || !$this->userSettings instanceof UserSettings) {
+            return;
+        }
+        if ($requireOwnSession && !hash_equals($binding, (string) $this->sessionFingerprint())) {
+            return;
+        }
+        $record = $this->userSettings->get(self::ACTIVE_SESSION_SETTING, null, $originalId);
+        if (is_string($record) && hash_equals($record, $binding)) {
+            $this->userSettings->delete(self::ACTIVE_SESSION_SETTING, $originalId);
+        }
     }
 
     private function terminate(string $operation, string $reason, string $ipAddress): void
@@ -631,6 +690,7 @@ class ImpersonationService
     {
         try {
             $this->authenticationService->getStorage()->clear();
+            $this->revokeActiveSession();
             $this->clearImpersonationState();
             $this->resetCsrfTokens();
             $this->rotateSessionId();

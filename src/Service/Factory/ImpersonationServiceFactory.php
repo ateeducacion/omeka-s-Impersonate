@@ -32,7 +32,13 @@ class ImpersonationServiceFactory implements FactoryInterface
                     break;
                 }
             } catch (\Throwable $exception) {
-                error_log('Impersonate: audit logger unavailable: ' . $exception->getMessage());
+                // Never the exception message: it may carry configuration
+                // details such as paths or credentials.
+                error_log(sprintf(
+                    'Impersonate: the audit logger %s could not be created (%s); audit events are not recorded.',
+                    $name,
+                    get_class($exception)
+                ));
             }
         }
 
@@ -41,7 +47,8 @@ class ImpersonationServiceFactory implements FactoryInterface
             $container->get('Omeka\\EntityManager'),
             $sessionManager,
             $container->get('Omeka\\Settings'),
-            new ImpersonationAuditLogger($logger)
+            new ImpersonationAuditLogger($logger),
+            $container->get('Omeka\\Settings\\User')
         );
     }
 }
