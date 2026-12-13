@@ -1,0 +1,8 @@
+<?php
+/**
+ * @var string $csrfToken
+ */
+?>
+<form method="post" action="<?= $this->escapeHtmlAttr($this->url('impersonate/start')); ?>" id="impersonate-switch-form">
+    <input type="hidden" name="csrf" value="<?= $this->escapeHtmlAttr($csrfToken); ?>">
+</form>

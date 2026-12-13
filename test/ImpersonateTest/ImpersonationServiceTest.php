@@ -15,6 +15,7 @@ use Laminas\Session\SessionManager;
 use Laminas\Validator\Csrf;
 use Omeka\Entity\User;
 use Omeka\Mvc\Exception\PermissionDeniedException;
+use Omeka\Permissions\Acl;
 use Omeka\Settings\Settings;
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
@@ -26,6 +27,7 @@ final class ImpersonationServiceTest extends TestCase
     private $entityManager;
     private Settings $settings;
     private InMemoryGrants $grants;
+    private Acl $acl;
     private SessionManager $sessionManager;
     private InMemoryStorage $storage;
     private ImpersonationService $service;
@@ -59,6 +61,11 @@ final class ImpersonationServiceTest extends TestCase
 
         $this->settings = new Settings();
         $this->grants = new InMemoryGrants();
+        // the roles other modules register, as IsolatedSites does
+        $this->acl = new Acl();
+        foreach (['site_editor', 'site_manager', 'site_researcher'] as $role) {
+            $this->acl->addRole($role);
+        }
 
         $this->sessionManager = new class extends SessionManager {
             /** @var bool[] */
@@ -89,7 +96,8 @@ final class ImpersonationServiceTest extends TestCase
             $this->sessionManager,
             $settings ?? $this->settings,
             null,
-            $this->grants
+            $this->grants,
+            $this->acl
         );
     }
 
@@ -106,7 +114,8 @@ final class ImpersonationServiceTest extends TestCase
             $this->sessionManager,
             $settings ?? $this->settings,
             new ImpersonationAuditLogger($logger),
-            $this->grants
+            $this->grants,
+            $this->acl
         );
     }
 
@@ -290,7 +299,8 @@ final class ImpersonationServiceTest extends TestCase
     }
 
     /**
-     * An unrecognized target role cannot be ranked, so it is never impersonable.
+     * A role neither ranked by this module nor registered in the ACL is never
+     * impersonable; a registered custom role, never below global_admin.
      */
     public function testUnknownTargetRoleCannotBeImpersonated(): void
     {
@@ -301,6 +311,96 @@ final class ImpersonationServiceTest extends TestCase
         $this->storage->write($current);
 
         $this->assertFalse($this->service()->canImpersonate($unknown));
+    }
+
+    /**
+     * A role another module registers (IsolatedSites' site_editor, for
+     * example) cannot be ranked against Omeka's roles: only global_admin and
+     * super may impersonate it, never a site_admin.
+     */
+    public function testOnlyTopRolesCanImpersonateARegisteredCustomRole(): void
+    {
+        $custom = new User(34, 'site.editor@example.com', 'site_editor');
+        $this->users = [$this->admin, $custom];
+        $this->assertTrue($this->service()->canImpersonate($custom));
+
+        $this->settings->set('impersonate_min_role', 'site_admin');
+        $siteAdmin = new User(35, 'siteadmin@example.com', 'site_admin');
+        $this->users = [$siteAdmin, $custom];
+        $this->storage->write($siteAdmin);
+        $this->assertFalse($this->service()->canImpersonate($custom));
+    }
+
+    public function testAnUnregisteredRoleIsNeverImpersonable(): void
+    {
+        $missing = new User(36, 'missing@example.com', 'nonexistent_role');
+        $this->users = [$this->admin, $missing];
+        $logger = new RecordingLogger();
+        $service = $this->serviceWithAudit($logger);
+
+        $this->assertFalse($service->canImpersonate($missing));
+        try {
+            $service->startImpersonation($missing, '127.0.0.1');
+            $this->fail('an unregistered role must not be impersonated');
+        } catch (PermissionDeniedException $exception) {
+        }
+        $this->assertSame('unknown_target_role', $logger->records[0]['context']['reason']);
+        $this->assertSame($this->admin, $this->storage->read());
+
+        // fail closed: without the ACL no custom role is accepted
+        $custom = new User(37, 'site.editor@example.com', 'site_editor');
+        $this->users = [$this->admin, $custom];
+        $withoutAcl = new ImpersonationService(
+            $this->authenticationService,
+            $this->entityManager,
+            $this->sessionManager,
+            $this->settings,
+            null,
+            $this->grants
+        );
+        $this->assertFalse($withoutAcl->canImpersonate($custom));
+    }
+
+    public function testACustomRoleImpersonationLastsUntilTheAdminReturns(): void
+    {
+        $custom = new User(38, 'site.manager@example.com', 'site_manager');
+        $other = new User(39, 'site.editor@example.com', 'site_editor');
+        $this->users = [$this->admin, $custom, $other, $this->target];
+        $service = $this->service();
+
+        $service->startImpersonation($custom, '127.0.0.1');
+        $this->assertTrue($service->isImpersonating());
+        $this->assertSame($custom, $this->storage->read());
+        $this->assertFalse($service->enforceSessionInvariants('127.0.0.1'), 'a valid session is left alone');
+
+        // the impersonated role cannot start another impersonation
+        $this->assertFalse($service->currentUserCanManage());
+        $this->assertFalse($service->canImpersonate($other));
+        $this->assertFalse($service->canImpersonate($this->target));
+
+        $service->endImpersonation('127.0.0.1');
+        $this->assertFalse($service->isImpersonating());
+        $this->assertSame($this->admin, $this->storage->read());
+    }
+
+    /**
+     * Deactivating the module that registers a role removes it from the ACL:
+     * the next request ends an impersonation of that role without restoring.
+     */
+    public function testAnImpersonationEndsWhenItsCustomRoleIsNoLongerRegistered(): void
+    {
+        $custom = new User(40, 'site.manager@example.com', 'site_manager');
+        $this->users = [$this->admin, $custom];
+        $container = $this->activeImpersonation($this->admin, $custom);
+        $logger = new RecordingLogger();
+        $service = $this->serviceWithAudit($logger);
+        $this->assertFalse($service->enforceSessionInvariants('192.0.2.1'));
+
+        $this->acl->removeRole('site_manager');
+
+        $this->assertFalse($service->isImpersonating());
+        $this->assertTrue($service->enforceSessionInvariants('192.0.2.1'));
+        $this->assertTerminated($container, $logger, 'unknown_role');
     }
 
     public function testUnknownCurrentRoleCannotManageEvenWithAnAclGrant(): void
@@ -1391,6 +1491,12 @@ final class ImpersonationServiceTest extends TestCase
             'impersonated role no longer recognized' => [function (self $test) {
                 $test->target->setRole('retired_role');
             }, 'unknown_role'],
+            // only global_admin and super outrank a role this module cannot rank
+            'impersonated custom role and the original only a site admin' => [function (self $test) {
+                $test->settings->set('impersonate_min_role', 'site_admin');
+                $test->admin->setRole('site_admin');
+                $test->target->setRole('site_editor');
+            }, 'insufficient_privilege'],
             'another identity signed in' => [function (self $test) {
                 $test->storage->write(new User(3, 'other@example.com', 'researcher'));
             }, 'identity_mismatch'],

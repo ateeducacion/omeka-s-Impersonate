@@ -27,6 +27,8 @@ Impersonate lets trusted staff sign in as another user to reproduce issues or pr
   a POST form protected by a CSRF token.
 - Shows a sticky banner at the very top with a POST “Return to admin” control on every page while impersonating.
 - Blocks self‑impersonation, unknown roles, inactive users, and switching to equal or higher roles.
+- Supports roles added by other modules (such as IsolatedSites' Site Editor):
+  only a Global Administrator can impersonate them.
 - Rotates the session ID when impersonation starts and ends, and re-checks the
   impersonation on every request.
 - Settings: choose the minimum role that can impersonate (default: Global Administrator) and optionally trust reverse proxies.
@@ -37,17 +39,28 @@ Impersonate lets trusted staff sign in as another user to reproduce issues or pr
   `POST` and a distinct CSRF token for starting and ending. The former
   `?login_as=<id>` GET shortcut was removed; other HTTP methods receive `405`
   with `Allow: POST`.
-- **Fail-closed roles.** Roles not known to the module cannot start or be
-  impersonated. A missing, empty, non-string or unknown configured minimum role
+- **Fail-closed roles.** Only Omeka's own roles (researcher to global_admin, and
+  super) can start an impersonation. A role another module registers in Omeka's
+  ACL (IsolatedSites' `site_editor`, for example) cannot be ranked against them,
+  because inheriting from `editor` does not bound what it may do: only
+  `global_admin` and `super` can impersonate it. Global administrators are not
+  guaranteed every permission, since Omeka and other modules can deny them
+  specific operations. Allowing them to impersonate such roles is a policy
+  choice, not a guarantee that the impersonation never widens what the
+  administrator can do. A role that is neither Omeka's nor registered in the
+  ACL (unknown, removed or misspelled) can never be impersonated. A missing, empty, non-string or unknown configured minimum role
   falls back to `global_admin`. Who may impersonate is decided only by role
   rank against the configured minimum; ACL grants do not widen it (Omeka grants
   `site_admin` a blanket allow), and roles below the minimum are explicitly
   denied the start action. Deactivated users cannot be impersonated.
 - **Revalidated on every request.** Before Omeka's controller ACL check, each
   session-authenticated request (admin, public site and `api-local`) re-checks
-  that both accounts still exist and are active, both roles are known, the
+  that both accounts still exist and are active, the original role is one of
+  Omeka's and the impersonated role is Omeka's or still registered in the ACL
+  (deactivating the module that adds a role ends impersonations of it), the
   original account still meets the configured minimum role and still strictly
-  outranks the impersonated one, the signed-in user is still the impersonated
+  outranks the impersonated one (only `global_admin` and `super` outrank a role
+  added by another module), the signed-in user is still the impersonated
   user recorded in the session, and the session is still the one the
   impersonation was started in. If any of these fails, or the check itself
   cannot run (for example a database error), the impersonation is terminated:

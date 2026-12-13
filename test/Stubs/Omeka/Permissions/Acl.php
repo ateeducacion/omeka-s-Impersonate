@@ -9,6 +9,24 @@ class Acl
     /** @var array<string, array<string, array<string, bool>>> */
     private array $rules = [];
 
+    /** @var array<string, true> */
+    private array $roles = [];
+
+    public function addRole(string $role): void
+    {
+        $this->roles[$role] = true;
+    }
+
+    public function removeRole(string $role): void
+    {
+        unset($this->roles[$role]);
+    }
+
+    public function hasRole($role): bool
+    {
+        return isset($this->roles[(string) $role]);
+    }
+
     public function allow(string $role, string $resource, $privileges): void
     {
         foreach ((array) $privileges as $privilege) {

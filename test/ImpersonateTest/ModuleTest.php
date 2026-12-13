@@ -250,7 +250,7 @@ final class ModuleTest extends TestCase
         $module = new Module();
         $events = $this->createMock(SharedEventManagerInterface::class);
         $calls = [];
-        $events->expects($this->exactly(4))->method('attach')
+        $events->expects($this->exactly(5))->method('attach')
             ->willReturnCallback(function (...$args) use (&$calls) {
                 $calls[] = array_slice($args, 0, 3);
             });
@@ -258,6 +258,7 @@ final class ModuleTest extends TestCase
         $this->assertSame([
             ['*', 'view.layout', [$module, 'injectImpersonationBanner']],
             ['Omeka\\Controller\\Admin\\User', 'view.browse.actions', [$module, 'renderSwitchAction']],
+            ['Omeka\\Controller\\Admin\\User', 'view.browse.after', [$module, 'renderSwitchForm']],
             ['Omeka\\Controller\\LoginController', 'user.login', [$module, 'discardImpersonationOnLogin']],
             ['Omeka\\Controller\\LoginController', 'user.logout', [$module, 'revokeImpersonationOnLogout']],
         ], $calls);
@@ -460,17 +461,24 @@ final class ModuleTest extends TestCase
         $module->renderSwitchAction(new Event('view.browse.actions', new \stdClass(), [
             'resource' => $this->userRow(2),
         ]));
+        $module->renderSwitchForm(new Event('view.browse.after', $view));
         $output = ob_get_clean();
 
         $partials = array_values(array_filter($view->calls, function ($call) {
             return $call[0] === 'partial';
         }));
-        $this->assertCount(2, $partials, 'only the allowed user, once per row');
-        foreach ($partials as [, $args]) {
+        $this->assertCount(3, $partials, 'only the allowed user, once per row, then the form');
+        foreach (array_slice($partials, 0, 2) as [, $args]) {
             $this->assertSame('impersonate/admin/impersonation/switch-action', $args[0]);
-            $this->assertSame(['targetId' => 2, 'csrfToken' => 'start-csrf'], $args[1]);
+            $this->assertSame(['targetId' => 2], $args[1]);
         }
-        $this->assertSame(str_repeat('<banner>Active</banner>', 2), $output);
+        // The form follows the batch form: a form nested in it would be dropped
+        // by the HTML parser, and the first row's button would submit the batch form.
+        $this->assertSame(
+            ['impersonate/admin/impersonation/switch-form', ['csrfToken' => 'start-csrf']],
+            $partials[2][1]
+        );
+        $this->assertSame(str_repeat('<banner>Active</banner>', 3), $output);
         $this->assertCount(
             1,
             array_filter(array_column($view->calls, 0), function ($name) {
@@ -478,6 +486,19 @@ final class ModuleTest extends TestCase
             }),
             'the control style is added once per page'
         );
+    }
+
+    public function testSwitchFormIsRenderedOnlyAfterASwitchControl(): void
+    {
+        $module = new Module();
+        $module->setServiceLocator(new ServiceManager(['services' => [
+            ImpersonationService::class => $this->createMock(ImpersonationService::class),
+        ]]));
+        $view = new PhpRenderer();
+
+        $module->renderSwitchForm(new Event('view.browse.after', $view));
+
+        $this->assertSame([], $view->calls);
     }
 
     public function testSwitchActionTemplatePostsAnEscapedFormWithAnAccessibleLabel(): void
@@ -496,25 +517,34 @@ final class ModuleTest extends TestCase
                 return htmlspecialchars((string) $value, ENT_QUOTES);
             }
         };
-        $render = \Closure::bind(function (array $variables) {
+        $render = \Closure::bind(function (string $template, array $variables) {
             extract($variables);
             ob_start();
-            include dirname(__DIR__, 2) . '/view/impersonate/admin/impersonation/switch-action.phtml';
+            include dirname(__DIR__, 2) . "/view/impersonate/admin/impersonation/$template.phtml";
             return ob_get_clean();
         }, $view, get_class($view));
 
-        $html = $render(['targetId' => 7, 'csrfToken' => 'tok"en']);
+        $button = $render('switch-action', ['targetId' => 7]);
+        $form = $render('switch-form', ['csrfToken' => 'tok"en']);
 
-        $this->assertStringContainsString('<form method="post" action="/impersonate/start?a=1&amp;b=2"', $html);
-        $this->assertStringContainsString('name="target_user_id" value="7"', $html);
-        $this->assertStringContainsString('name="csrf" value="tok&quot;en"', $html);
-        $this->assertStringContainsString('<button type="submit"', $html);
+        $this->assertStringNotContainsString('<form', $button);
+        $this->assertStringContainsString(
+            '<button type="submit" form="impersonate-switch-form" name="target_user_id" value="7"',
+            $button
+        );
         $this->assertStringContainsString(
             'aria-label="Impersonate this user &quot;&lt;x&gt;&quot;"',
-            $html
+            $button
         );
-        $this->assertStringNotContainsString('<x>', $html);
-        $this->assertStringNotContainsString('<script', $html);
+        $this->assertStringContainsString(
+            '<form method="post" action="/impersonate/start?a=1&amp;b=2" id="impersonate-switch-form"',
+            $form
+        );
+        $this->assertStringContainsString('name="csrf" value="tok&quot;en"', $form);
+        foreach ([$button, $form] as $html) {
+            $this->assertStringNotContainsString('<x>', $html);
+            $this->assertStringNotContainsString('<script', $html);
+        }
     }
 
     private function dispatchEvent(array $params, ImpersonationService $service, $acl = null): MvcEvent

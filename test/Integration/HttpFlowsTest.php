@@ -160,16 +160,30 @@ final class HttpFlowsTest extends IntegrationTestCase
         $page = $this->request($jar, 'GET', '/admin/user');
         $this->assertSame(200, $page['status']);
         preg_match_all(
-            '#<form method="post" action="/impersonate/start" class="impersonate-switch-form">\s*'
-            . '<input type="hidden" name="target_user_id" value="(\d+)">\s*'
+            '#<button type="submit" form="impersonate-switch-form" name="target_user_id" value="(\d+)"#',
+            $page['body'],
+            $buttons
+        );
+        $forms = preg_match_all(
+            '#<form method="post" action="/impersonate/start" id="impersonate-switch-form">\s*'
             . '<input type="hidden" name="csrf" value="([^"]+)">#',
             $page['body'],
-            $matches,
-            PREG_SET_ORDER
+            $form
         );
         $controls = [];
-        foreach ($matches as $match) {
-            $controls[(int) $match[1]] = $match[2];
+        if (!$buttons[1]) {
+            $this->assertSame(0, $forms, 'no start form without a switch control');
+            return $controls;
+        }
+        $this->assertSame(1, $forms, 'one start form for every row');
+        // a form nested in the batch form would be dropped by the HTML parser
+        $this->assertGreaterThan(
+            strpos($page['body'], '</form>', strpos($page['body'], 'id="batch-form"')),
+            strpos($page['body'], 'id="impersonate-switch-form"'),
+            'the start form follows the batch form'
+        );
+        foreach ($buttons[1] as $id) {
+            $controls[(int) $id] = $form[1][0];
         }
         return $controls;
     }

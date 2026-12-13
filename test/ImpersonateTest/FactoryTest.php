@@ -18,6 +18,33 @@ use PHPUnit\Framework\TestCase;
 
 class FactoryTest extends TestCase
 {
+    public function testServiceFactoryGivesTheServiceOmekasAclForCustomRoles(): void
+    {
+        $manager = new SessionManager();
+        Container::setDefaultManager($manager);
+        try {
+            $acl = new \Omeka\Permissions\Acl();
+            $acl->addRole('site_editor');
+            $storage = new InMemoryStorage();
+            $storage->write(new \Omeka\Entity\User(1, 'admin@example.com', 'global_admin'));
+            $services = new ServiceManager(['services' => [
+                'Omeka\AuthenticationService' => new AuthenticationService(null, $storage),
+                'Omeka\EntityManager' => $this->createMock(EntityManagerInterface::class),
+                'Omeka\Settings' => new Settings(),
+                'Omeka\Connection' => new \Doctrine\DBAL\Connection(),
+                'Omeka\Acl' => $acl,
+            ]]);
+
+            $service = (new ImpersonationServiceFactory())($services, ImpersonationService::class);
+
+            $this->assertTrue($service->canImpersonate(
+                new \Omeka\Entity\User(2, 'site.editor@example.com', 'site_editor')
+            ));
+        } finally {
+            Container::setDefaultManager(null);
+        }
+    }
+
     public function testServiceFactoryUsesOmekasDefaultSessionManager(): void
     {
         $manager = new SessionManager();
@@ -28,6 +55,7 @@ class FactoryTest extends TestCase
                 'Omeka\EntityManager' => $this->createMock(EntityManagerInterface::class),
                 'Omeka\Settings' => new Settings(),
                 'Omeka\Connection' => new \Doctrine\DBAL\Connection(),
+                'Omeka\Acl' => new \Omeka\Permissions\Acl(),
                 // Never consulted: Omeka does not register a session manager service.
                 SessionManager::class => new SessionManager(),
             ]]);
@@ -55,6 +83,7 @@ class FactoryTest extends TestCase
                 'Omeka\EntityManager' => $this->createMock(EntityManagerInterface::class),
                 'Omeka\Settings' => new Settings(),
                 'Omeka\Connection' => new \Doctrine\DBAL\Connection(),
+                'Omeka\Acl' => new \Omeka\Permissions\Acl(),
                 SessionManager::class => new SessionManager(),
             ],
             'factories' => [
