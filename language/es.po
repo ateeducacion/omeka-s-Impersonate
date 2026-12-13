@@ -2,7 +2,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: Impersonate\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-12 23:35+0000\n"
+"POT-Creation-Date: 2026-12-13 00:54+0000\n"
 "PO-Revision-Date: 2023-11-15 12:00+0000\n"
 "Last-Translator: Área de Tecnología Educativa <ate@gobiernodecanarias.org>\n"
 "Language-Team: Spanish\n"
@@ -12,20 +12,20 @@ msgstr ""
 "Content-Transfer-Encoding: 8bit\n"
 "Plural-Forms: nplurals=2; plural=(n != 1);\n"
 
-#: Module.php:150
+#: Module.php:160
 msgid "Minimum role that can impersonate"
 msgstr "Rol mínimo que puede suplantar"
 
-#: Module.php:164
+#: Module.php:174
 msgid "Users with this role or higher can impersonate lower roles."
 msgstr ""
 "Los usuarios con este rol o superior pueden suplantar a roles inferiores."
 
-#: Module.php:174
+#: Module.php:184
 msgid "Trusted reverse proxies"
 msgstr "Proxies inversos de confianza"
 
-#: Module.php:182
+#: Module.php:192
 msgid ""
 "Comma-separated IP addresses or CIDR ranges of reverse proxies whose X-"
 "Forwarded-For header is trusted. Leave empty to always use the direct "
@@ -119,48 +119,54 @@ msgstr "Administrador del sitio"
 msgid "Global Administrator"
 msgstr "Administrador global"
 
-#: src/Service/ImpersonationService.php:173
+#: src/Service/ImpersonationService.php:183
 msgid ""
 "An impersonation session is already active. End it before starting a new one."
-msgstr "Ya hay una sesión de suplantación activa. Termínala antes de iniciar otra."
+msgstr ""
+"Ya hay una sesión de suplantación activa. Termínala antes de iniciar otra."
 
-#: src/Service/ImpersonationService.php:180
+#: src/Service/ImpersonationService.php:190
 msgid "You must be authenticated to impersonate another user."
 msgstr "Debes iniciar sesión para suplantar a otro usuario."
 
-#: src/Service/ImpersonationService.php:186
+#: src/Service/ImpersonationService.php:196
 msgid "The authenticated user could not be identified."
 msgstr "No se ha podido identificar al usuario autenticado."
 
-#: src/Service/ImpersonationService.php:192
+#: src/Service/ImpersonationService.php:202
 msgid "Your account role is not recognized, so impersonation is disabled."
-msgstr "No se reconoce el rol de tu cuenta, así que la suplantación está desactivada."
+msgstr ""
+"No se reconoce el rol de tu cuenta, así que la suplantación está desactivada."
 
-#: src/Service/ImpersonationService.php:203
+#: src/Service/ImpersonationService.php:213
 msgid "You do not have permission to impersonate this user."
 msgstr "No tienes permiso para suplantar a este usuario."
 
-#: src/Service/ImpersonationService.php:213
+#: src/Service/ImpersonationService.php:226
 msgid "The session could not be secured, so impersonation was not started."
-msgstr "No se ha podido proteger la sesión, así que no se ha iniciado la suplantación."
+msgstr ""
+"No se ha podido proteger la sesión, así que no se ha iniciado la "
+"suplantación."
 
-#: src/Service/ImpersonationService.php:234
+#: src/Service/ImpersonationService.php:251
 msgid "Impersonation could not be started. Please sign in again."
 msgstr "No se ha podido iniciar la suplantación. Vuelve a iniciar sesión."
 
-#: src/Service/ImpersonationService.php:263
+#: src/Service/ImpersonationService.php:280
 msgid "Impersonation session not found."
 msgstr "No se ha encontrado la sesión de suplantación."
 
-#: src/Service/ImpersonationService.php:270
+#: src/Service/ImpersonationService.php:287
 msgid "The impersonation session is no longer valid. Please sign in again."
 msgstr "La sesión de suplantación ya no es válida. Vuelve a iniciar sesión."
 
-#: src/Service/ImpersonationService.php:298
+#: src/Service/ImpersonationService.php:316
 msgid "The administrator session could not be restored. Please sign in again."
-msgstr "No se ha podido restaurar la sesión del administrador. Vuelve a iniciar sesión."
+msgstr ""
+"No se ha podido restaurar la sesión del administrador. Vuelve a iniciar "
+"sesión."
 
-#: src/Service/ImpersonationService.php:537
+#: src/Service/ImpersonationService.php:640
 msgid "The session could not be invalidated and was destroyed."
 msgstr "No se ha podido invalidar la sesión, así que se ha destruido."
 

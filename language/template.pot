@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PACKAGE VERSION\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-12 23:35+0000\n"
+"POT-Creation-Date: 2026-12-13 00:54+0000\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -17,19 +17,19 @@ msgstr ""
 "Content-Type: text/plain; charset=UTF-8\n"
 "Content-Transfer-Encoding: 8bit\n"
 
-#: Module.php:150
+#: Module.php:160
 msgid "Minimum role that can impersonate"
 msgstr ""
 
-#: Module.php:164
+#: Module.php:174
 msgid "Users with this role or higher can impersonate lower roles."
 msgstr ""
 
-#: Module.php:174
+#: Module.php:184
 msgid "Trusted reverse proxies"
 msgstr ""
 
-#: Module.php:182
+#: Module.php:192
 msgid ""
 "Comma-separated IP addresses or CIDR ranges of reverse proxies whose X-"
 "Forwarded-For header is trusted. Leave empty to always use the direct "
@@ -120,47 +120,47 @@ msgstr ""
 msgid "Global Administrator"
 msgstr ""
 
-#: src/Service/ImpersonationService.php:173
+#: src/Service/ImpersonationService.php:183
 msgid ""
 "An impersonation session is already active. End it before starting a new one."
 msgstr ""
 
-#: src/Service/ImpersonationService.php:180
+#: src/Service/ImpersonationService.php:190
 msgid "You must be authenticated to impersonate another user."
 msgstr ""
 
-#: src/Service/ImpersonationService.php:186
+#: src/Service/ImpersonationService.php:196
 msgid "The authenticated user could not be identified."
 msgstr ""
 
-#: src/Service/ImpersonationService.php:192
+#: src/Service/ImpersonationService.php:202
 msgid "Your account role is not recognized, so impersonation is disabled."
 msgstr ""
 
-#: src/Service/ImpersonationService.php:203
+#: src/Service/ImpersonationService.php:213
 msgid "You do not have permission to impersonate this user."
 msgstr ""
 
-#: src/Service/ImpersonationService.php:213
+#: src/Service/ImpersonationService.php:226
 msgid "The session could not be secured, so impersonation was not started."
 msgstr ""
 
-#: src/Service/ImpersonationService.php:234
+#: src/Service/ImpersonationService.php:251
 msgid "Impersonation could not be started. Please sign in again."
 msgstr ""
 
-#: src/Service/ImpersonationService.php:263
+#: src/Service/ImpersonationService.php:280
 msgid "Impersonation session not found."
 msgstr ""
 
-#: src/Service/ImpersonationService.php:270
+#: src/Service/ImpersonationService.php:287
 msgid "The impersonation session is no longer valid. Please sign in again."
 msgstr ""
 
-#: src/Service/ImpersonationService.php:298
+#: src/Service/ImpersonationService.php:316
 msgid "The administrator session could not be restored. Please sign in again."
 msgstr ""
 
-#: src/Service/ImpersonationService.php:537
+#: src/Service/ImpersonationService.php:640
 msgid "The session could not be invalidated and was destroyed."
 msgstr ""

@@ -47,14 +47,28 @@ Impersonate lets trusted staff sign in as another user to reproduce issues or pr
   session-authenticated request (admin, public site and `api-local`) re-checks
   that both accounts still exist and are active, both roles are known, the
   original account still meets the configured minimum role and still strictly
-  outranks the impersonated one, and the signed-in user is still the
-  impersonated user recorded in the session. If any of these fails, the
-  impersonation is terminated: its state is cleared, the user is signed out and
-  the session ID rotates; admin requests are redirected to the login page,
-  public requests continue as a visitor. The original administrator is never
-  restored on this path. Key-authenticated API requests (`/api` with
-  `key_identity`/`key_credential`) use a separate, non-persistent identity and
-  are not affected.
+  outranks the impersonated one, the signed-in user is still the impersonated
+  user recorded in the session, and the session is still the one the
+  impersonation was started in. If any of these fails, or the check itself
+  cannot run (for example a database error), the impersonation is terminated:
+  its state is cleared, the user is signed out and the session ID rotates; admin
+  requests are redirected to the login page, public requests continue as a
+  visitor. The original administrator is never restored on this path. If even
+  the cleanup fails, the session is destroyed and the request ends with a `500`
+  instead of reaching any controller.
+- **Session binding.** When an impersonation starts, the module stores a
+  SHA-256 fingerprint of the newly rotated session ID next to its state. The
+  state is only trusted in a session with that ID: state written before this
+  binding existed (sessions from older versions), state copied into another
+  session, and state kept across a session ID rotated by anything else (a
+  login, another authentication module) is terminated as above, never used to
+  restore the administrator. The fingerprint lives only in the session data; it
+  and the session ID are never logged.
+- **Key-authenticated API requests are independent.** Requests to `/api` with
+  `key_identity`/`key_credential` use a separate, non-persistent identity: they
+  are neither affected by nor able to start, end or revalidate a browser
+  impersonation. Session-authenticated `api-local` requests are revalidated like
+  any page.
 - **Authoritative restoration.** The original administrator is looked up by user
   id in the database, never restored from a role string stored in the session,
   and only after the same checks pass.
@@ -78,16 +92,19 @@ Impersonate lets trusted staff sign in as another user to reproduce issues or pr
   2026-12-12T23:33:31+00:00 NOTICE (5): impersonation.start {"event":"impersonation.start","timestamp":"…","operation":"start","outcome":"success","original_admin_id":1,"target_user_id":3,"original_role":"global_admin","current_role":"global_admin","target_role":"editor","ip":"192.0.2.10"}
   ```
 
-  Enable `logger.log` in `config/local.config.php` to persist them (by default
-  in `logs/application.log`). Successful starts and ends are logged at `NOTICE`,
-  which Omeka's default priority keeps; rejections at `WARN`, restoration
-  failures at `ERR`. Events: `impersonation.start`, `.end`, `.start_denied`
+  **Persistence depends on Omeka's logging configuration**: Omeka discards log
+  messages unless `logger.log` is enabled in `config/local.config.php` (they then
+  go to `logs/application.log` by default), and its priority filter decides what
+  is kept. Successful starts and ends are logged at `NOTICE`, which Omeka's
+  default priority keeps; rejections at `WARN`, restoration failures at `ERR`. Events: `impersonation.start`, `.end`, `.start_denied`
   (including requests Omeka's ACL rejects before the controller runs),
   `.start_failed`, `.nested_attempt`, `.end_denied`, `.restore_failed`,
   `.terminated` and `.csrf_rejected`. Only allow-listed fields are written:
   tokens, session IDs, passwords, cookies, authorization headers and request
-  payloads never are. A logger that fails to build or write never blocks an
-  identity change.
+  payloads never are, and neither are exception messages. Security cleanup
+  always runs before the audit write, and the audit context is collected
+  best-effort from data already in memory, so neither a failing logger nor a
+  failing lookup can stop a sign-out or an identity change.
 - **Client IP trust.** `REMOTE_ADDR` is always the default. `X-Forwarded-For` is
   only read when the direct peer matches the configured trusted proxy list. The
   whole header must be a list of valid IP addresses, otherwise it is ignored; it
@@ -96,18 +113,37 @@ Impersonate lets trusted staff sign in as another user to reproduce issues or pr
 
 ## Authentication flows
 
-- **Omeka's login form** clears any impersonation state (`user.login`).
+### Omeka's built-in authentication (supported)
+
+- **Login form:** Omeka rotates the session ID and triggers `user.login`, which
+  clears any impersonation state.
 - **Logout** destroys the session, and with it the impersonation state.
 - **Session expiry** discards the state together with the session.
 - **Account deactivation** of either account ends the impersonation on the next
   request; a later sign-in as the same account starts an independent session
   with no way back to the administrator.
-- **Other authentication modules (SSO, LDAP, CAS…)** are not guaranteed to be
-  compatible. Leftover state is discarded as soon as a request arrives without
-  an identity or with a different one, but a module that writes a new identity
-  into the session without triggering Omeka's `user.login` event should call
-  `Impersonate\Service\ImpersonationService::discardImpersonationState()` when it
-  signs someone in.
+
+### Third-party authentication modules (SSO, LDAP, CAS…)
+
+These are not tested and their compatibility cannot be guaranteed. What the
+module does regardless of the provider:
+
+- State is terminated as soon as a request arrives with no identity, with a
+  different identity, or under a different session ID (see *Session binding*).
+  A provider that rotates the session ID when it signs someone in, as it
+  should, is therefore safe even if it does not trigger `user.login`.
+- A provider can also discard the state explicitly when it signs someone in:
+
+  ```php
+  $services->get(\Impersonate\Service\ImpersonationService::class)
+      ->discardImpersonationState();
+  ```
+
+A provider that **neither rotates the session ID nor triggers `user.login` nor
+calls `discardImpersonationState()`**, and signs the impersonated account itself
+in again within the same session, cannot be distinguished from the
+impersonation and is not supported: that session could still return to the
+administrator. The module does not try to detect arbitrary providers.
 
 ## Install
 
@@ -158,7 +194,7 @@ Impersonate lets trusted staff sign in as another user to reproduce issues or pr
 The bundled [`blueprint.json`](./blueprint.json) is prepared for browser-based testing in [Omeka S Playground](https://ateeducacion.github.io/omeka-s-playground/):
 
 - It logs in as `admin@example.com` / `password`.
-- It opens directly on `/admin/user`, where the impersonation links are visible.
+- It opens directly on `/admin/user`, where the impersonation controls are visible.
 - It creates additional users for the role ladder used by the module: `siteadmin`, `editor`, `author`, `reviewer`, and `researcher`.
 - It adds a small public collection with sample items reused from the playground assets so the impersonated session has content to browse.
 
@@ -168,6 +204,11 @@ The bundled [`blueprint.json`](./blueprint.json) is prepared for browser-based t
   denied to the roles below it; the end route is allowed for any role so an
   impersonated user can always return.
 - Omeka S 4.x and PHP 8.3, 8.4 and 8.5.
+- A request that Omeka's ACL denies, such as a start attempt below the minimum
+  role, receives Omeka's generic error page with HTTP `500`, as every controller
+  permission denial does in Omeka S 4.2 (an editor opening `/admin/module` gets
+  the same). The module does not change Omeka's behaviour; it audits the denied
+  start as `impersonation.start_denied` with reason `acl_denied`.
 
 ## Local Development with Docker
 
@@ -206,27 +247,50 @@ The **Impersonate module** is automatically enabled, so you can start testing ri
 * `make fix` – Auto-fix coding style issues
 * `make package VERSION=1.2.3` – Build a `.zip` release of the module
 * `make test` – Run PHPUnit tests
-* `make test-integration` – Run the integration tests inside the running stack
+* `make test-integration` – Run the integration tests in a disposable stack
+* `make test-e2e` – Run the browser tests in a disposable stack
+* `make mutation` – Run Infection mutation testing
 
 Run `make help` for a full list.
 
-## Integration tests
+## Integration and browser tests
 
-`test/Integration` runs against a real Omeka S installation with this module
-enabled: it boots Omeka, uses its database, session save handler and logger, and
-drives its web server over HTTP with separate sessions. It changes accounts and
-settings during the tests and restores them afterwards, so use a disposable
-installation such as the docker-compose stack. Enable Omeka's log first:
+Both run against a **disposable** Omeka S 4.2.1 / PHP 8.4 stack defined by
+`test/Integration/docker-compose.yml` (layered on `docker-compose.yml`, images
+pinned by digest). It runs under its own compose project, so it never touches
+the development stack. It gets the blueprint users, the demo site, this module
+and Omeka logging (a read-only, test-only `local.config.php`; no existing
+configuration is overwritten), and is removed with its volumes after every run,
+whether the tests pass or fail. Readiness is a health check, not a fixed wait.
+
+From a clean checkout (Docker required):
 
 ```bash
-make upd
-docker compose exec omekas sh -c \
-  'printf "<?php return [\"logger\" => [\"log\" => true]];\n" > config/local.config.php'
-make test-integration
+composer install
+make test-integration                       # PHPUnit, test/Integration
+npm ci && npx playwright install chromium   # first time only
+make test-e2e                               # Playwright, test/e2e
 ```
 
-`OMEKA_ROOT` (default `/var/www/html`) and `OMEKA_URL` (default
-`http://localhost:8080`, as seen from inside the container) can be overridden.
+`INTEGRATION_PORT` (default `8081`, bound to `127.0.0.1`) changes the port the
+browser tests use. `make integration-up` and `make integration-down` start and
+remove the stack by hand for debugging; on failure the targets print redacted
+container and application logs.
+
+The integration tests boot Omeka, use its database, session save handler and
+logger, and drive its web server over HTTP with separate sessions. They refuse
+to run unless Omeka's configuration carries the marker of the disposable
+environment, and they only change the blueprint fixture users and this
+module's settings, putting them back after each test. Sessions they create are
+deleted.
+
+## Mutation testing
+
+`make mutation` downloads a pinned, checksum-verified Infection phar into
+`build/` (ignored by git) and runs it on `Module.php` and `src/` with the unit
+suite (`infection.json5`). It needs PCOV or Xdebug. Reports are written to
+`build/infection/`. There is no minimum score yet. In CI it is an optional job
+that runs only when the workflow is started manually.
 
 ## Coverage
 
