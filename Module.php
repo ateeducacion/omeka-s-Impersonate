@@ -7,6 +7,7 @@ namespace Impersonate;
 use Impersonate\Controller\ImpersonationController;
 use Impersonate\Http\ClientIpAddress;
 use Impersonate\Permissions\RoleHierarchy;
+use Impersonate\Service\ActiveImpersonationGrants;
 use Impersonate\Service\ImpersonationService;
 use Laminas\EventManager\Event;
 use Laminas\EventManager\SharedEventManagerInterface;
@@ -65,6 +66,32 @@ class Module extends AbstractModule
             [$this, 'revalidateImpersonation'],
             self::REVALIDATION_PRIORITY
         );
+
+        // Omeka triggers no event when a module is deactivated, but it flushes
+        // the module entity: see onFlush().
+        $services->get('Omeka\\EntityManager')->getEventManager()->addEventListener('onFlush', $this);
+    }
+
+    /**
+     * Revokes every active impersonation grant when this module is being
+     * deactivated, so reactivating it cannot revive those impersonations.
+     */
+    public function onFlush(): void
+    {
+        $unitOfWork = $this->getServiceLocator()->get('Omeka\\EntityManager')->getUnitOfWork();
+        foreach ($unitOfWork->getScheduledEntityUpdates() as $entity) {
+            if ($entity instanceof \Omeka\Entity\Module
+                && $entity->getId() === __NAMESPACE__
+                && !$entity->isActive()
+            ) {
+                $this->grants($this->getServiceLocator())->revokeAll();
+            }
+        }
+    }
+
+    private function grants(ServiceLocatorInterface $services): ActiveImpersonationGrants
+    {
+        return new ActiveImpersonationGrants($services->get('Omeka\\Connection'));
     }
 
     /**
@@ -145,7 +172,8 @@ class Module extends AbstractModule
 
     public function uninstall(ServiceLocatorInterface $serviceLocator): void
     {
-        // No database changes to rollback.
+        // The module creates no tables; only its impersonation grants are removed.
+        $this->grants($serviceLocator)->revokeAll();
     }
 
     public function getConfigForm(\Laminas\View\Renderer\PhpRenderer $renderer)
@@ -235,6 +263,24 @@ class Module extends AbstractModule
             'user.login',
             [$this, 'discardImpersonationOnLogin']
         );
+        $sharedEventManager->attach(
+            'Omeka\\Controller\\LoginController',
+            'user.logout',
+            [$this, 'revokeImpersonationOnLogout']
+        );
+    }
+
+    /**
+     * Omeka triggers user.logout before destroying the session: the grant of
+     * an impersonation in this session is revoked first.
+     */
+    public function revokeImpersonationOnLogout(): void
+    {
+        $services = $this->getServiceLocator();
+        $ipAddress = ClientIpAddress::fromSetting(
+            $services->get('Omeka\\Settings')->get('impersonate_trusted_proxies')
+        )->resolve($services->get('Application')->getRequest());
+        $services->get(ImpersonationService::class)->revokeOnLogout($ipAddress);
     }
 
     /**

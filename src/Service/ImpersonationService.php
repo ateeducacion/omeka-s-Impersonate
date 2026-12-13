@@ -15,7 +15,6 @@ use Laminas\Validator\Csrf;
 use Omeka\Entity\User;
 use Omeka\Mvc\Exception\PermissionDeniedException;
 use Omeka\Settings\Settings;
-use Omeka\Settings\UserSettings;
 
 class ImpersonationService
 {
@@ -32,10 +31,11 @@ class ImpersonationService
      * User setting of the original administrator that records the binding of
      * their one active impersonation, outside the session. Omeka's database
      * session handler has no locking: a request still running on a rotated or
-     * invalidated session writes its stale copy back and recreates it. Revoking
-     * this record on end, termination and login makes such a copy worthless.
+     * invalidated session writes its stale copy back and recreates it. The
+     * record is a single-use grant, consumed on return and revoked on
+     * termination, login and logout, which makes such a copy worthless.
      */
-    public const ACTIVE_SESSION_SETTING = 'impersonate_active_session';
+    public const ACTIVE_SESSION_SETTING = ActiveImpersonationGrants::SETTING_ID;
 
     public const CSRF_START = 'impersonate_start';
     public const CSRF_END = 'impersonate_end';
@@ -51,7 +51,7 @@ class ImpersonationService
     /** @var array<string, Container> */
     private array $csrfContainers = [];
     private ImpersonationAuditLogger $auditLogger;
-    private ?UserSettings $userSettings = null;
+    private ?ActiveImpersonationGrants $grants = null;
 
     public function __construct(
         AuthenticationService $authenticationService,
@@ -59,7 +59,7 @@ class ImpersonationService
         SessionManager $sessionManager,
         $settings = null,
         ?ImpersonationAuditLogger $auditLogger = null,
-        $userSettings = null
+        ?ActiveImpersonationGrants $grants = null
     ) {
         $this->authenticationService = $authenticationService;
         $this->entityManager = $entityManager;
@@ -68,9 +68,7 @@ class ImpersonationService
             $this->settings = $settings;
         }
         $this->auditLogger = $auditLogger ?? new ImpersonationAuditLogger();
-        if ($userSettings instanceof UserSettings) {
-            $this->userSettings = $userSettings;
-        }
+        $this->grants = $grants;
     }
 
     public function currentUser(): ?User
@@ -191,6 +189,36 @@ class ImpersonationService
         $this->resetCsrfTokens();
     }
 
+    /**
+     * Omeka's logout, before it destroys the session: revokes this session's
+     * grant, so a copy written back by a concurrent request cannot return to
+     * the administrator. The administrator is never restored here. If the
+     * revocation fails, the session is destroyed and the exception propagates:
+     * the logout must not be reported as successful.
+     */
+    public function revokeOnLogout(string $ipAddress): void
+    {
+        if (!$this->hasImpersonationState()) {
+            return;
+        }
+        $context = [
+            'operation' => 'logout',
+            'outcome' => 'terminated',
+            'reason' => 'logout',
+            'original_admin_id' => $this->originalUserId(),
+            'target_user_id' => $this->impersonatedUserId(),
+            'ip' => $ipAddress,
+        ];
+        try {
+            $this->invalidateImpersonationSession();
+        } catch (\Throwable $exception) {
+            $context['outcome'] = 'failed';
+            $this->auditLogger->error('impersonation.terminated', $context);
+            throw $exception;
+        }
+        $this->auditLogger->notice('impersonation.terminated', $context);
+    }
+
     public function startImpersonation(User $target, string $ipAddress): void
     {
         if ($this->hasImpersonationState()) {
@@ -245,7 +273,7 @@ class ImpersonationService
 
         try {
             $binding = $this->sessionFingerprint();
-            $this->requireUserSettings()->set(self::ACTIVE_SESSION_SETTING, $binding, (int) $currentId);
+            $this->requireGrants()->grant((int) $currentId, (string) $binding);
             $session = $this->getSessionContainer();
             $session->offsetSet(self::SESSION_ORIGINAL, [
                 'user_id' => (int) $currentId,
@@ -309,15 +337,30 @@ class ImpersonationService
         $originalUserId = $this->originalUserId();
         $impersonatedUserId = $this->impersonatedUserId();
 
-        // The privileged identity is only written once the session ID has
-        // demonstrably changed, so the pre-transition ID can never carry it.
         try {
             $originalUser = $this->entityManager->find(User::class, $originalUserId);
             if (!$originalUser instanceof User) {
                 throw new \RuntimeException('The original account disappeared during the transition.');
             }
-            // Revoked first, so no copy of this session can be used again.
-            $this->revokeActiveSession();
+            // The grant is single-use: of concurrent returns, and of a return
+            // racing a revocation, only the request that deletes it goes on.
+            $consumed = $this->requireGrants()->consume((int) $originalUserId, (string) $this->binding());
+        } catch (\Throwable $exception) {
+            $consumed = null;
+        }
+        if ($consumed === false) {
+            $this->terminate('end', 'session_revoked', $ipAddress);
+            throw new PermissionDeniedException(
+                'The impersonation session is no longer valid. Please sign in again.' // @translate
+            );
+        }
+
+        // The privileged identity is only written once the session ID has
+        // demonstrably changed, so the pre-transition ID can never carry it.
+        try {
+            if ($consumed !== true) {
+                throw new \RuntimeException('The impersonation grant could not be consumed.');
+            }
             $this->rotateSessionId();
             $this->authenticationService->getStorage()->write($originalUser);
             $this->clearImpersonationState();
@@ -476,19 +519,26 @@ class ImpersonationService
         // The server-side record must still name this session: it is revoked
         // when the impersonation ends or is terminated, and replaced when the
         // administrator starts another one.
-        $record = $this->requireUserSettings()->get(self::ACTIVE_SESSION_SETTING, null, $originalId);
-        if (!is_string($record) || !hash_equals($record, $binding)) {
+        if (!$this->requireGrants()->isCurrent($originalId, $binding)) {
             return 'session_revoked';
         }
         return null;
     }
 
-    private function requireUserSettings(): UserSettings
+    private function requireGrants(): ActiveImpersonationGrants
     {
-        if (!$this->userSettings instanceof UserSettings) {
-            throw new \RuntimeException('User settings are not available.');
+        if (!$this->grants instanceof ActiveImpersonationGrants) {
+            throw new \RuntimeException('The impersonation grants are not available.');
         }
-        return $this->userSettings;
+        return $this->grants;
+    }
+
+    /** The session binding stored with the impersonation state, if any. */
+    private function binding(): ?string
+    {
+        $state = $this->getSessionContainer()->offsetGet(self::SESSION_IMPERSONATED);
+        $binding = is_array($state) ? ($state[self::SESSION_BINDING] ?? null) : null;
+        return is_string($binding) ? $binding : null;
     }
 
     /**
@@ -500,18 +550,15 @@ class ImpersonationService
     private function revokeActiveSession(bool $requireOwnSession = true): void
     {
         $originalId = $this->originalUserId();
-        $state = $this->getSessionContainer()->offsetGet(self::SESSION_IMPERSONATED);
-        $binding = is_array($state) ? ($state[self::SESSION_BINDING] ?? null) : null;
-        if ($originalId === null || !is_string($binding) || !$this->userSettings instanceof UserSettings) {
+        $binding = $this->binding();
+        if ($originalId === null || $binding === null || !$this->grants instanceof ActiveImpersonationGrants) {
             return;
         }
         if ($requireOwnSession && !hash_equals($binding, (string) $this->sessionFingerprint())) {
             return;
         }
-        $record = $this->userSettings->get(self::ACTIVE_SESSION_SETTING, null, $originalId);
-        if (is_string($record) && hash_equals($record, $binding)) {
-            $this->userSettings->delete(self::ACTIVE_SESSION_SETTING, $originalId);
-        }
+        // Atomic and conditional: a newer impersonation's grant is never deleted.
+        $this->grants->consume($originalId, $binding);
     }
 
     private function terminate(string $operation, string $reason, string $ipAddress): void

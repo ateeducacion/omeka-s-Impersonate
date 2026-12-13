@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Impersonate\Service\Factory;
 
 use Impersonate\Log\ImpersonationAuditLogger;
+use Impersonate\Service\ActiveImpersonationGrants;
 use Impersonate\Service\ImpersonationService;
 use Laminas\Session\Container;
 use Laminas\ServiceManager\Factory\FactoryInterface;
@@ -48,7 +49,7 @@ class ImpersonationServiceFactory implements FactoryInterface
             $sessionManager,
             $container->get('Omeka\\Settings'),
             new ImpersonationAuditLogger($logger),
-            $container->get('Omeka\\Settings\\User')
+            new ActiveImpersonationGrants($container->get('Omeka\\Connection'))
         );
     }
 }
