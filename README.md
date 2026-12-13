@@ -274,7 +274,7 @@ make up
 
 Then open [http://localhost:8080](http://localhost:8080).
 
-The stack uses MariaDB. `blueprint.json` is the same file as the Omeka S Playground: on the first start it installs Omeka S from its `install` block (title, locale, timezone, administrator), and on every start it applies the rest (users, this module, the demo site, sample items). To start again from scratch, run `make clean`.
+The stack stores the data in a SQLite file in the `omekas_data` volume, so there is no database service (SQLite support is experimental and for development only). `blueprint.json` is the same file as the Omeka S Playground: on the first start it installs Omeka S from its `install` block (title, locale, timezone, administrator), and on every start it applies the rest (users, this module, the demo site, sample items). To start again from scratch, run `make clean`.
 
 ### Preconfigured users
 
@@ -310,8 +310,8 @@ Run `make help` for a full list.
 ## Integration and browser tests
 
 Both run against a **disposable** Omeka S 4.2.1 / PHP 8.4 stack defined by
-`test/Integration/docker-compose.yml` (layered on `docker-compose.yml`, images
-pinned by digest). It runs under its own compose project, so it never touches
+`test/Integration/docker-compose.yml` (layered on `docker-compose.yml` but on
+MariaDB, images pinned by digest). It runs under its own compose project, so it never touches
 the development stack. It gets the blueprint users, the demo site, this module
 and Omeka logging (a read-only, test-only `local.config.php`; no existing
 configuration is overwritten), and is removed with its volumes after every run,

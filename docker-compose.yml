@@ -3,18 +3,12 @@ services:
   omekas:
     image: erseco/alpine-omeka-s:4.2
     restart: unless-stopped
-    depends_on:
-      - mariadb
     # Use another host port to avoid clash with Moodle (both expose 8080 internally)
     ports:
       - "8080:8080"
     environment:
-      # DB (separate database & user)
-      DB_HOST: mariadb
-      DB_NAME: omeka
-      DB_USER: omeka
-      DB_PASSWORD: omeka
-      DB_PORT: 3306
+      # Database: SQLite in the volume, no database service (development only)
+      DB_DRIVER: pdo_sqlite
 
       # The same blueprint.json as Omeka S Playground. On the first start it installs
       # Omeka S from its `install` block (title, locale, timezone, administrator); on
@@ -28,30 +22,18 @@ services:
       SITE_URL: http://localhost:8080
       APPLICATION_ENV: development
 
-      # Dev tools only: the module and the test users come from the blueprint
+      # Dev tools only: the module and the test users come from the blueprint. No Adminer:
+      # it only supports MySQL (open the SQLite file in the volume with sqlite3 instead)
       OMEKA_THEMES: "default"
       OMEKA_MODULES: |
         Common
         Log
         EasyAdmin
-        Adminer
 
     volumes:
       - omekas_data:/var/www/html/volume:Z
       - ./:/var/www/html/volume/modules/Impersonate
 
-  mariadb:
-    image: mariadb:latest
-    restart: unless-stopped
-    volumes:
-      - mariadb_data:/var/lib/mysql
-    environment:
-      MYSQL_ROOT_PASSWORD: omeka
-      MYSQL_DATABASE: omeka
-      MYSQL_USER: omeka
-      MYSQL_PASSWORD: omeka
-
 volumes:
-  mariadb_data:
   omekas_data:
 

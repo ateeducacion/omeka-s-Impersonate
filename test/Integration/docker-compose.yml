@@ -1,5 +1,6 @@
 # Disposable environment for the integration and browser tests, layered on the
-# development docker-compose.yml. Use it through `make test-integration`,
+# development docker-compose.yml, but on MariaDB instead of its SQLite (the tests
+# lock rows and read information_schema). Use it through `make test-integration`,
 # `make test-e2e` or `make integration-up`/`integration-down`: those pass a
 # separate project name, so its containers and volumes never touch the
 # development stack, and they are removed (with `down -v`) after each run.
@@ -8,10 +9,18 @@ services:
     # Omeka S 4.2.1 on PHP 8.4, pinned by digest for reproducible runs.
     image: erseco/alpine-omeka-s:4.2@sha256:7525d4e53db1b7ede6bc7c24ce178a044b292d445408637043afd6add601985e
     restart: "no"
+    depends_on:
+      - mariadb
     ports: !override
       - "127.0.0.1:${IMPERSONATE_TEST_PORT:-8081}:8080"
     environment:
       SITE_URL: http://localhost:${IMPERSONATE_TEST_PORT:-8081}
+      DB_DRIVER: ""
+      DB_HOST: mariadb
+      DB_NAME: omeka
+      DB_USER: omeka
+      DB_PASSWORD: omeka
+      DB_PORT: 3306
       # Only what the tests need: this module and the blueprint fixtures.
       OMEKA_MODULES: ""
       # Fixtures that fail to load must fail the run, not leave a half setup.
@@ -31,3 +40,13 @@ services:
   mariadb:
     image: mariadb:11.4@sha256:221c31c85c2243416cd7067326bc803694243bcf1d1edd3e655bee3e3124a476
     restart: "no"
+    environment:
+      MYSQL_ROOT_PASSWORD: omeka
+      MYSQL_DATABASE: omeka
+      MYSQL_USER: omeka
+      MYSQL_PASSWORD: omeka
+    volumes:
+      - mariadb_data:/var/lib/mysql
+
+volumes:
+  mariadb_data:
