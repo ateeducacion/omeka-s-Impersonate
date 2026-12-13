@@ -64,12 +64,15 @@ class ImpersonationController extends AbstractActionController
         try {
             $this->impersonationService->startImpersonation($targetUser, $this->getIpAddress());
         } catch (PermissionDeniedException $exception) {
-            $message = $exception->getMessage() ?: $this->translate('You are not allowed to impersonate this user.');
+            $message = $exception->getMessage() !== ''
+                ? $this->translate($exception->getMessage())
+                : $this->translate('You are not allowed to impersonate this user.');
             $this->messenger()->addError($message);
             return $this->errorResponse(Response::STATUS_CODE_403, $message);
         } catch (\RuntimeException $exception) {
-            $this->messenger()->addError($exception->getMessage());
-            return $this->errorResponse(Response::STATUS_CODE_409, $exception->getMessage());
+            $message = $this->translate($exception->getMessage());
+            $this->messenger()->addError($message);
+            return $this->errorResponse(Response::STATUS_CODE_409, $message);
         }
 
         $displayName = $targetUser->getName() ?: $targetUser->getEmail();
@@ -98,12 +101,15 @@ class ImpersonationController extends AbstractActionController
         try {
             $this->impersonationService->endImpersonation($this->getIpAddress());
         } catch (PermissionDeniedException $exception) {
-            $message = $exception->getMessage() ?: $this->translate('No impersonation session is active.');
+            $message = $exception->getMessage() !== ''
+                ? $this->translate($exception->getMessage())
+                : $this->translate('No impersonation session is active.');
             $this->messenger()->addError($message);
             return $this->errorResponse(Response::STATUS_CODE_403, $message);
         } catch (\RuntimeException $exception) {
-            $this->messenger()->addError($exception->getMessage());
-            return $this->errorResponse(Response::STATUS_CODE_500, $exception->getMessage());
+            $message = $this->translate($exception->getMessage());
+            $this->messenger()->addError($message);
+            return $this->errorResponse(Response::STATUS_CODE_500, $message);
         }
 
         $this->messenger()->addSuccess(

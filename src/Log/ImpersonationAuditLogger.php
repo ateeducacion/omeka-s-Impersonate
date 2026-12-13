@@ -7,6 +7,11 @@ namespace Impersonate\Log;
 /**
  * Emits structured impersonation audit events through an optional PSR-3 logger.
  *
+ * The message is the event name followed by the payload as JSON, because
+ * Omeka's file writer formats only `%timestamp% %priorityName% (%priority%):
+ * %message%` and drops the PSR-3 context. The same payload is also passed as
+ * context for loggers that do store it.
+ *
  * Only whitelisted scalar context keys are forwarded, so CSRF tokens, session
  * IDs, passwords, cookies, authorization headers and raw request payloads can
  * never reach the log even if a caller passes them by mistake.
@@ -19,6 +24,7 @@ final class ImpersonationAuditLogger
         'reason',
         'original_admin_id',
         'target_user_id',
+        'current_user_id',
         'original_role',
         'current_role',
         'target_role',
@@ -83,7 +89,11 @@ final class ImpersonationAuditLogger
         foreach ($methods as $method) {
             if (method_exists($this->logger, $method)) {
                 try {
-                    $this->logger->{$method}($event, $payload);
+                    $json = json_encode(
+                        $payload,
+                        JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_PARTIAL_OUTPUT_ON_ERROR
+                    );
+                    $this->logger->{$method}($event . ' ' . $json, $payload);
                 } catch (\Throwable $exception) {
                     // Audit logging is best-effort and must never interrupt an
                     // identity transition or leave it half-applied.

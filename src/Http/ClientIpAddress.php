@@ -9,11 +9,16 @@ namespace Impersonate\Http;
  *
  * `REMOTE_ADDR` is always the secure default. The `X-Forwarded-For` header is
  * only inspected when the direct peer is listed in the explicitly configured
- * trusted proxy ranges. Entries are walked from right to left, because the
- * right-most value is the one appended by the closest trusted proxy; malformed
- * chains fall back to the direct peer.
+ * trusted proxy ranges. The whole chain is validated first: if any entry is
+ * empty or not an IP address, the header is ignored and the direct peer is
+ * used. A valid chain is then walked from right to left, because the right-most
+ * value is the one appended by the closest trusted proxy; the first untrusted
+ * hop is the client.
  *
- * Trusted proxies support exact IPv4/IPv6 addresses and CIDR ranges.
+ * Trusted proxies support exact IPv4/IPv6 addresses and CIDR ranges with a
+ * strict decimal prefix (1-32 for IPv4, 1-128 for IPv6). A `/0` range would
+ * trust every peer, so it is rejected. Address families never match across
+ * each other: an IPv4-mapped IPv6 peer does not match an IPv4 range.
  */
 final class ClientIpAddress
 {
@@ -71,12 +76,13 @@ final class ClientIpAddress
         }
 
         $hops = array_map('trim', explode(',', $forwarded));
-        foreach (array_reverse($hops) as $hop) {
+        foreach ($hops as $hop) {
             if (!self::isValidIp($hop)) {
-                // A malformed chain cannot be trusted: everything left of it
-                // may be client-controlled.
+                // A malformed chain cannot be trusted as a whole.
                 return $remoteAddress;
             }
+        }
+        foreach (array_reverse($hops) as $hop) {
             if (!$this->isTrustedProxy($hop)) {
                 return $hop;
             }
@@ -136,16 +142,13 @@ final class ClientIpAddress
             return self::isValidIp($range);
         }
 
-        [$subnet, $bits] = array_pad(explode('/', $range, 2), 2, null);
-        if (!is_string($subnet) || !self::isValidIp($subnet) || !is_numeric($bits)) {
+        [$subnet, $bits] = explode('/', $range, 2);
+        // Plain decimal only: no sign, fraction, exponent, whitespace or
+        // leading zero, so a typo can never widen the trusted network.
+        if (!self::isValidIp($subnet) || preg_match('/^[1-9][0-9]{0,2}\z/', $bits) !== 1) {
             return false;
         }
-        $binary = inet_pton($subnet);
-        if ($binary === false) {
-            return false;
-        }
-        $bits = (int) $bits;
-        return $bits >= 0 && $bits <= strlen($binary) * 8;
+        return (int) $bits <= strlen((string) inet_pton($subnet)) * 8;
     }
 
     private static function ipMatchesRange(string $ip, string $range): bool

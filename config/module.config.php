@@ -12,6 +12,16 @@ return [
             __DIR__ . '/../view',
         ],
     ],
+    'translator' => [
+        'translation_file_patterns' => [
+            [
+                'type' => 'gettext',
+                'base_dir' => dirname(__DIR__) . '/language',
+                'pattern' => '%s.mo',
+                'text_domain' => null,
+            ],
+        ],
+    ],
     'service_manager' => [
         'factories' => [
             Service\ImpersonationService::class => Service\Factory\ImpersonationServiceFactory::class,

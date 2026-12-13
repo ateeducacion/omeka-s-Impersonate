@@ -6,7 +6,7 @@ namespace Impersonate\Service\Factory;
 
 use Impersonate\Log\ImpersonationAuditLogger;
 use Impersonate\Service\ImpersonationService;
-use Laminas\Session\SessionManager;
+use Laminas\Session\Container;
 use Laminas\ServiceManager\Factory\FactoryInterface;
 use Psr\Container\ContainerInterface;
 
@@ -17,24 +17,23 @@ class ImpersonationServiceFactory implements FactoryInterface
         $requestedName,
         ?array $options = null
     ): ImpersonationService {
-        // Resolve a SessionManager in a way that works across Omeka S versions
-        // Some installs expose it as 'Omeka\\SessionManager', others as the Laminas class service.
-        if ($container->has('Omeka\\SessionManager')) {
-            $sessionManager = $container->get('Omeka\\SessionManager');
-        } elseif ($container->has(SessionManager::class)) {
-            $sessionManager = $container->get(SessionManager::class);
-        } elseif ($container->has('Laminas\\Session\\SessionManager')) {
-            $sessionManager = $container->get('Laminas\\Session\\SessionManager');
-        } else {
-            // Safe fallback: construct a default manager
-            $sessionManager = new SessionManager();
-        }
+        // Omeka configures its session manager (cookie options, database save
+        // handler) in MvcListeners::bootstrapSession() and only registers it as
+        // the default container manager, not as a service.
+        $sessionManager = Container::getDefaultManager();
 
+        // Audit logging is best-effort: a logger that cannot be built must not
+        // make the impersonation service, and thus every page, unavailable.
         $logger = null;
-        if ($container->has('Omeka\\PsrLogger')) {
-            $logger = $container->get('Omeka\\PsrLogger');
-        } elseif ($container->has('Omeka\\Logger')) {
-            $logger = $container->get('Omeka\\Logger');
+        foreach (['Omeka\\PsrLogger', 'Omeka\\Logger'] as $name) {
+            try {
+                if ($container->has($name)) {
+                    $logger = $container->get($name);
+                    break;
+                }
+            } catch (\Throwable $exception) {
+                error_log('Impersonate: audit logger unavailable: ' . $exception->getMessage());
+            }
         }
 
         return new ImpersonationService(

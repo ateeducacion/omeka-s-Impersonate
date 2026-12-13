@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Impersonate;
 
+use Impersonate\Controller\ImpersonationController;
 use Impersonate\Http\ClientIpAddress;
 use Impersonate\Permissions\RoleHierarchy;
 use Impersonate\Service\ImpersonationService;
@@ -12,11 +13,21 @@ use Laminas\EventManager\SharedEventManagerInterface;
 use Laminas\Mvc\MvcEvent;
 use Laminas\ServiceManager\ServiceLocatorInterface;
 use Laminas\View\Renderer\PhpRenderer;
+use Omeka\Entity\User;
 use Omeka\Module\AbstractModule;
 
 class Module extends AbstractModule
 {
     public const DEFAULT_MINIMUM_ROLE = 'global_admin';
+
+    /**
+     * Runs before Omeka's controller ACL check (priority 1000) and before the
+     * controller itself, but after routing, which decides whether the request
+     * uses the session or an API key.
+     */
+    public const REVALIDATION_PRIORITY = 2000;
+
+    private bool $switchStyleAdded = false;
 
     public function getConfig()
     {
@@ -47,7 +58,58 @@ class Module extends AbstractModule
         }
         // Any authenticated role must be able to end an impersonation,
         // including roles without access to the rest of the admin interface.
-        $acl->allow(null, \Impersonate\Controller\ImpersonationController::class, 'end');
+        $acl->allow(null, ImpersonationController::class, 'end');
+
+        $event->getApplication()->getEventManager()->attach(
+            MvcEvent::EVENT_DISPATCH,
+            [$this, 'revalidateImpersonation'],
+            self::REVALIDATION_PRIORITY
+        );
+    }
+
+    /**
+     * Re-checks an active impersonation before every session-authenticated
+     * request is dispatched, and audits impersonation requests that Omeka's
+     * ACL is about to reject.
+     */
+    public function revalidateImpersonation(MvcEvent $event)
+    {
+        $routeMatch = $event->getRouteMatch();
+        // Key-authenticated API requests use a non-persistent identity that is
+        // independent of the session, so there is nothing to revalidate.
+        if (!$routeMatch || $routeMatch->getParam('__KEYAUTH__')) {
+            return null;
+        }
+
+        $services = $this->getServiceLocator();
+        /** @var ImpersonationService $impersonation */
+        $impersonation = $services->get(ImpersonationService::class);
+        $ipAddress = ClientIpAddress::fromSetting(
+            $services->get('Omeka\\Settings')->get('impersonate_trusted_proxies')
+        )->resolve($event->getRequest());
+
+        if ($impersonation->enforceSessionInvariants($ipAddress)) {
+            if ($routeMatch->getParam('__ADMIN__')) {
+                // Omeka's own login redirect ran while the identity was still
+                // valid. The login route is not an admin route, so this cannot loop.
+                $response = $event->getResponse();
+                $response->getHeaders()->addHeaderLine(
+                    'Location',
+                    $event->getRouter()->assemble([], ['name' => 'login'])
+                );
+                $response->setStatusCode(302);
+                return $response;
+            }
+            return null;
+        }
+
+        if ($routeMatch->getParam('controller') === ImpersonationController::class) {
+            $action = (string) $routeMatch->getParam('action');
+            if (!$services->get('Omeka\\Acl')->userIsAllowed(ImpersonationController::class, $action)) {
+                $impersonation->recordAccessDenied($action, $ipAddress);
+            }
+        }
+        return null;
     }
 
     private function controllerRule($acl, string $type, string $role, string $privilege): void
@@ -56,7 +118,7 @@ class Module extends AbstractModule
             // Omeka versions differ in their registered roles (e.g. legacy "super").
             return;
         }
-        $acl->$type($role, \Impersonate\Controller\ImpersonationController::class, $privilege);
+        $acl->$type($role, ImpersonationController::class, $privilege);
     }
 
     public function install(ServiceLocatorInterface $serviceLocator): void
@@ -154,6 +216,11 @@ class Module extends AbstractModule
     {
         $sharedEventManager->attach('*', 'view.layout', [$this, 'injectImpersonationBanner']);
         $sharedEventManager->attach(
+            'Omeka\\Controller\\Admin\\User',
+            'view.browse.actions',
+            [$this, 'renderSwitchAction']
+        );
+        $sharedEventManager->attach(
             'Omeka\\Controller\\LoginController',
             'user.login',
             [$this, 'discardImpersonationOnLogin']
@@ -169,6 +236,40 @@ class Module extends AbstractModule
         $this->getServiceLocator()->get(ImpersonationService::class)->discardImpersonationState();
     }
 
+    /**
+     * Adds a server-rendered POST control to a row of Admin > Users. The
+     * service decides who may be impersonated; nothing is inferred client-side.
+     */
+    public function renderSwitchAction(Event $event): void
+    {
+        $view = $event->getTarget();
+        $resource = $event->getParam('resource');
+        if (!$view instanceof PhpRenderer || !is_object($resource) || !method_exists($resource, 'id')) {
+            return;
+        }
+
+        $services = $this->getServiceLocator();
+        /** @var ImpersonationService $impersonation */
+        $impersonation = $services->get(ImpersonationService::class);
+        $target = $services->get('Omeka\\EntityManager')->find(User::class, (int) $resource->id());
+        if (!$target instanceof User || !$impersonation->canImpersonate($target)) {
+            return;
+        }
+
+        if (!$this->switchStyleAdded) {
+            $this->switchStyleAdded = true;
+            $view->headStyle()->appendStyle(
+                '.impersonate-switch-form{display:inline;margin:0;}'
+                . '.impersonate-switch-button{background:none;border:0;padding:0;'
+                . 'color:inherit;cursor:pointer;font:inherit;}'
+            );
+        }
+        echo $view->partial('impersonate/admin/impersonation/switch-action', [
+            'targetId' => (int) $target->getId(),
+            'csrfToken' => $impersonation->getCsrfToken(ImpersonationService::CSRF_START),
+        ]);
+    }
+
     public function injectImpersonationBanner(Event $event): void
     {
         $view = $event->getTarget();
@@ -176,118 +277,8 @@ class Module extends AbstractModule
             return;
         }
 
-        $services = $this->getServiceLocator();
         /** @var ImpersonationService $impersonation */
-        $impersonation = $services->get(ImpersonationService::class);
-
-        $routeMatch = null;
-        if ($services->has('Application')) {
-            $mvcEvent = $services->get('Application')->getMvcEvent();
-            $routeMatch = $mvcEvent ? $mvcEvent->getRouteMatch() : null;
-        }
-        $routeName = $routeMatch ? (string) $routeMatch->getMatchedRouteName() : '';
-        $isAdminRoute = strpos($routeName, 'admin') === 0;
-
-        // Inject "switch to" controls into the users browse page when allowed.
-        if ($isAdminRoute && $impersonation->currentUserCanManage()) {
-            $switchText = $view->translate('switch to');
-            $view->headStyle()->appendStyle(
-                '.impersonate-switch-link{' .
-                'display:inline-block;' .
-                'margin-left:.4rem;' .
-                'padding:.1rem .4rem;' .
-                'border:1px solid #c7d2fe;' .
-                'border-radius:.25rem;' .
-                'background:#eef2ff !important;' .
-                'color:#1f2937 !important;' .
-                'cursor:pointer;' .
-                'font:inherit;' .
-                'font-size:.85em;' .
-                'line-height:1;' .
-                'text-decoration:none !important;' .
-                'vertical-align:baseline;' .
-                '}' .
-                '.impersonate-switch-link:hover,' .
-                '.impersonate-switch-link:focus{' .
-                'background:#c7d2fe !important;' .
-                'color:#111827 !important;' .
-                'outline:none;' .
-                '}' .
-                '.impersonate-inline-link{' .
-                'border:0;' .
-                'background:transparent;' .
-                'cursor:pointer;' .
-                'padding:0;' .
-                '}'
-            );
-            $startUrl = $view->url('impersonate/start');
-            $startToken = $impersonation->getCsrfToken(ImpersonationService::CSRF_START);
-            $js = <<<'JS'
-            (function($){
-              var startUrl = %%START_URL%%;
-              var csrfToken = %%CSRF_TOKEN%%;
-              function submitImpersonation(uid){
-                var $form = $('<form/>', {method:'post', action:startUrl, 'class':'impersonate-post-form'});
-                $('<input/>', {type:'hidden', name:'target_user_id', value:uid}).appendTo($form);
-                $('<input/>', {type:'hidden', name:'csrf', value:csrfToken}).appendTo($form);
-                $form.appendTo('body').get(0).submit();
-              }
-              function userIdFromHref(href){
-                var match = (href || '').match(/\/admin\/user\/(\d+)(?:[\/?#]|$)/);
-                return match ? parseInt(match[1], 10) : null;
-              }
-              function inject(){
-                if (!$('body').is('.users.browse') && !/\/admin\/user\/?$/.test(window.location.pathname)) return;
-                var headerLink = $('#user .user-id a.user-show');
-                var me = headerLink.length ? userIdFromHref(headerLink.attr('href')) : null;
-                $('table.tablesaw tbody tr').each(function(){
-                  var $row = $(this);
-                  if ($row.find('.impersonate-switch-link').length) return;
-                  var $nameLink = $row.find('a').not('ul.actions a').filter(function(){
-                    return userIdFromHref($(this).attr('href')) !== null;
-                  }).first();
-                  if (!$nameLink.length) return;
-                  var uid = userIdFromHref($nameLink.attr('href'));
-                  if (!uid || (me && uid === me)) return;
-                  var name = ($nameLink.text() || '').toLowerCase();
-                  if (name.indexOf('admin') !== -1 || name.indexOf('super') !== -1) return;
-                  var $switch = $('<button type="button" class="impersonate-switch-link"/>')
-                    .text(' · %%SWITCH_TEXT%%')
-                    .on('click', function(){ submitImpersonation(uid); });
-                  $nameLink.after($switch);
-                  var $actions = $row.find('ul.actions');
-                  if ($actions.length && !$actions.find('.impersonate-inline-link').length) {
-                    var $action = $('<button type="button" class="o-icon-user impersonate-inline-link" '
-                      + 'title="Impersonate"/>')
-                      .on('click', function(){ submitImpersonation(uid); });
-                    $('<li/>').append($action).appendTo($actions);
-                  }
-                });
-              }
-              $(inject);
-              // retry a few times in case of delayed render
-              var tries = 0, maxTries = 10;
-              var timer = setInterval(function(){
-                tries++;
-                inject();
-                if (tries >= maxTries) clearInterval(timer);
-              }, 300);
-              // Re-inject on dynamic changes
-              var target = document.getElementById('content');
-              if (target && 'MutationObserver' in window) {
-                new MutationObserver(inject).observe(target, {childList:true, subtree:true});
-              }
-            })(jQuery);
-            JS;
-            $js = str_replace(
-                ['%%SWITCH_TEXT%%', '%%START_URL%%', '%%CSRF_TOKEN%%'],
-                [addslashes($switchText), json_encode($startUrl, JSON_UNESCAPED_SLASHES), json_encode($startToken)],
-                $js
-            );
-            // Append both to maximize chances across themes
-            $view->headScript()->appendScript($js);
-            $view->inlineScript()->appendScript($js);
-        }
+        $impersonation = $this->getServiceLocator()->get(ImpersonationService::class);
 
         // The return control must be available everywhere while impersonating,
         // including public pages where the impersonated role has no admin access.
