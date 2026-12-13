@@ -59,6 +59,12 @@ test(`switch controls are server-rendered, accessible and in ${locale}`, async (
     expect(await tr.locator('button.impersonate-switch-button').count()).toBeLessThanOrEqual(1);
   }
 
+  // Every button, the first row's included, submits the start form, never
+  // the batch form the user list sits in.
+  for (const switchButton of await switchButtons(page).all()) {
+    expect(await switchButton.evaluate((el) => el.form?.id)).toBe('impersonate-switch-form');
+  }
+
   const button = row(page, 'editor@example.com').locator('button.impersonate-switch-button');
   await expect(button).toHaveAttribute('aria-label', text.switchLabel);
   await expect(button).toHaveAttribute('title', text.switchLabel);

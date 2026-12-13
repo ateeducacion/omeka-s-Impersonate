@@ -105,7 +105,7 @@ class ImpersonationService
 
         $currentRole = $current->getRole();
         $targetRole = $target->getRole();
-        if (!RoleHierarchy::isKnown($currentRole) || !RoleHierarchy::isKnown($targetRole)) {
+        if (!RoleHierarchy::isKnown($currentRole)) {
             return false;
         }
 
@@ -506,7 +506,7 @@ class ImpersonationService
 
         $originalRole = $original->getRole();
         $currentRole = $current->getRole();
-        if (!RoleHierarchy::isKnown($originalRole) || !RoleHierarchy::isKnown($currentRole)) {
+        if (!RoleHierarchy::isKnown($originalRole)) {
             return 'unknown_role';
         }
         if (RoleHierarchy::rank($originalRole) < RoleHierarchy::rank($this->minimumRole())) {
@@ -618,7 +618,9 @@ class ImpersonationService
 
     private function startDenialReason(User $target, User $current): string
     {
-        if (!RoleHierarchy::isKnown($target->getRole())) {
+        if (!RoleHierarchy::isKnown($target->getRole())
+            && !RoleHierarchy::outranks($current->getRole(), $target->getRole())
+        ) {
             return 'unknown_target_role';
         }
         if ($target === $current || $target->getId() === $current->getId()) {

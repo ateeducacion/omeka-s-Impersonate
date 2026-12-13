@@ -259,6 +259,11 @@ class Module extends AbstractModule
             [$this, 'renderSwitchAction']
         );
         $sharedEventManager->attach(
+            'Omeka\\Controller\\Admin\\User',
+            'view.browse.after',
+            [$this, 'renderSwitchForm']
+        );
+        $sharedEventManager->attach(
             'Omeka\\Controller\\LoginController',
             'user.login',
             [$this, 'discardImpersonationOnLogin']
@@ -315,14 +320,29 @@ class Module extends AbstractModule
         if (!$this->switchStyleAdded) {
             $this->switchStyleAdded = true;
             $view->headStyle()->appendStyle(
-                '.impersonate-switch-form{display:inline;margin:0;}'
-                . '.impersonate-switch-button{background:none;border:0;padding:0;'
+                '.impersonate-switch-button{background:none;border:0;padding:0;'
                 . 'color:inherit;cursor:pointer;font:inherit;}'
             );
         }
         echo $view->partial('impersonate/admin/impersonation/switch-action', [
             'targetId' => (int) $target->getId(),
-            'csrfToken' => $impersonation->getCsrfToken(ImpersonationService::CSRF_START),
+        ]);
+    }
+
+    /**
+     * The row buttons submit one form rendered after the list. The list sits
+     * inside Omeka's batch form, and the HTML parser drops a form nested in
+     * another: the first row's button would submit the batch form instead.
+     */
+    public function renderSwitchForm(Event $event): void
+    {
+        $view = $event->getTarget();
+        if (!$this->switchStyleAdded || !$view instanceof PhpRenderer) {
+            return;
+        }
+        echo $view->partial('impersonate/admin/impersonation/switch-form', [
+            'csrfToken' => $this->getServiceLocator()->get(ImpersonationService::class)
+                ->getCsrfToken(ImpersonationService::CSRF_START),
         ]);
     }
 

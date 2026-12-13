@@ -58,10 +58,18 @@ final class RoleHierarchy
         return self::RANKS[$role] ?? null;
     }
 
+    /**
+     * A role this class does not list (one added by another module, such as
+     * IsolatedSites' site_editor) cannot be ranked: only global_admin and
+     * super, which Omeka grants every permission, outrank it.
+     */
     public static function outranks(string $higher, string $lower): bool
     {
         $higherRank = self::rank($higher);
         $lowerRank = self::rank($lower);
+        if ($higherRank !== null && $lowerRank === null && $lower !== '') {
+            return $higherRank >= self::RANKS['global_admin'];
+        }
         return $higherRank !== null && $lowerRank !== null && $higherRank > $lowerRank;
     }
 

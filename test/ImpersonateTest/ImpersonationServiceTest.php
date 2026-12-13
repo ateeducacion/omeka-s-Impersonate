@@ -303,6 +303,36 @@ final class ImpersonationServiceTest extends TestCase
         $this->assertFalse($this->service()->canImpersonate($unknown));
     }
 
+    /**
+     * A role added by another module (IsolatedSites' site_editor, for example)
+     * cannot be ranked, so only the top roles, which hold every permission,
+     * may impersonate it: that can never widen what the administrator can do.
+     */
+    public function testOnlyTopRolesCanImpersonateARoleAddedByAnotherModule(): void
+    {
+        $custom = new User(34, 'site.editor@example.com', 'site_editor');
+        $this->users = [$this->admin, $custom];
+        $this->assertTrue($this->service()->canImpersonate($custom));
+
+        $this->settings->set('impersonate_min_role', 'site_admin');
+        $siteAdmin = new User(35, 'siteadmin@example.com', 'site_admin');
+        $this->users = [$siteAdmin, $custom];
+        $this->storage->write($siteAdmin);
+        $this->assertFalse($this->service()->canImpersonate($custom));
+    }
+
+    public function testAnImpersonationOfARoleAddedByAnotherModuleStaysValid(): void
+    {
+        $custom = new User(36, 'site.manager@example.com', 'site_manager');
+        $this->users = [$this->admin, $custom];
+        $service = $this->service();
+
+        $service->startImpersonation($custom, '127.0.0.1');
+
+        $this->assertTrue($service->isImpersonating());
+        $this->assertSame($custom, $this->storage->read());
+    }
+
     public function testUnknownCurrentRoleCannotManageEvenWithAnAclGrant(): void
     {
         $this->settings->set('impersonate_min_role', 'no_such_role');
@@ -1388,9 +1418,12 @@ final class ImpersonationServiceTest extends TestCase
             'original role no longer recognized' => [function (self $test) {
                 $test->admin->setRole('retired_role');
             }, 'unknown_role'],
-            'impersonated role no longer recognized' => [function (self $test) {
+            // only global_admin and super outrank a role this module cannot rank
+            'impersonated role unknown and the original only a site admin' => [function (self $test) {
+                $test->settings->set('impersonate_min_role', 'site_admin');
+                $test->admin->setRole('site_admin');
                 $test->target->setRole('retired_role');
-            }, 'unknown_role'],
+            }, 'insufficient_privilege'],
             'another identity signed in' => [function (self $test) {
                 $test->storage->write(new User(3, 'other@example.com', 'researcher'));
             }, 'identity_mismatch'],
