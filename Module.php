@@ -88,7 +88,17 @@ class Module extends AbstractModule
             $services->get('Omeka\\Settings')->get('impersonate_trusted_proxies')
         )->resolve($event->getRequest());
 
-        if ($impersonation->enforceSessionInvariants($ipAddress)) {
+        try {
+            $signedOut = $impersonation->enforceSessionInvariants($ipAddress);
+        } catch (\Throwable $exception) {
+            // The cleanup failed and the session was destroyed (or could not
+            // even be destroyed): the request must never reach a controller.
+            $response = $event->getResponse();
+            $response->setStatusCode(500);
+            $response->setContent('The session could not be secured. Please sign in again.');
+            return $response;
+        }
+        if ($signedOut) {
             if ($routeMatch->getParam('__ADMIN__')) {
                 // Omeka's own login redirect ran while the identity was still
                 // valid. The login route is not an admin route, so this cannot loop.
