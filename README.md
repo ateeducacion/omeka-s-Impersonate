@@ -248,7 +248,7 @@ The bundled [`blueprint.json`](./blueprint.json) is prepared for browser-based t
 - It logs in as `admin@example.com` / `password`.
 - It opens directly on `/admin/user`, where the impersonation controls are visible.
 - It creates additional users for the role ladder used by the module: `siteadmin`, `editor`, `author`, `reviewer`, and `researcher`.
-- It adds a small public collection with sample items reused from the playground assets so the impersonated session has content to browse.
+- It adds a small public collection with sample items reused from the playground assets, plus three more sample items with an image each, so the impersonated session has content to browse. Existing items (matched by title) are not created again.
 
 ## Permissions & compatibility
 
@@ -274,9 +274,11 @@ make up
 
 Then open [http://localhost:8080](http://localhost:8080).
 
+The stack uses MariaDB. `blueprint.json` is the same file as the Omeka S Playground: on the first start it installs Omeka S from its `install` block (title, locale, timezone, administrator), and on every start it applies the rest (users, this module, the demo site, sample items). To start again from scratch, run `make clean`.
+
 ### Preconfigured users
 
-The environment automatically creates several users with different roles:
+The blueprint creates several users with different roles (the administrator comes from `install.admin`):
 
 | Email                                                   | Role         | Password        |
 | ------------------------------------------------------- | ------------ | --------------- |

@@ -6,7 +6,7 @@
 services:
   omekas:
     # Omeka S 4.2.1 on PHP 8.4, pinned by digest for reproducible runs.
-    image: erseco/alpine-omeka-s:4.2@sha256:7c84f5167f287a48d396024e55dee5904084a6b5c2746bc27d3fd056bb369aa9
+    image: erseco/alpine-omeka-s:4.2@sha256:7525d4e53db1b7ede6bc7c24ce178a044b292d445408637043afd6add601985e
     restart: "no"
     ports: !override
       - "127.0.0.1:${IMPERSONATE_TEST_PORT:-8081}:8080"
@@ -14,7 +14,6 @@ services:
       SITE_URL: http://localhost:${IMPERSONATE_TEST_PORT:-8081}
       # Only what the tests need: this module and the blueprint fixtures.
       OMEKA_MODULES: ""
-      OMEKA_CSV_IMPORT_FILE: ""
       # Fixtures that fail to load must fail the run, not leave a half setup.
       OMEKA_BLUEPRINT_ON_ERROR: abort
     volumes:

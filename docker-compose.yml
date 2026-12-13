@@ -16,17 +16,10 @@ services:
       DB_PASSWORD: omeka
       DB_PORT: 3306
 
-      # Core install. The container ignores the blueprint's `install`, so keep
-      # these in line with blueprint.json (an existing admin is never changed).
-      OMEKA_ADMIN_EMAIL: admin@example.com
-      OMEKA_ADMIN_NAME: admin
-      OMEKA_ADMIN_PASSWORD: password
-      OMEKA_SITE_TITLE: "Impersonate Playground"
-      OMEKA_LOCALE: es
-      OMEKA_TIMEZONE: Atlantic/Canary
-
-      # The same blueprint.json as Omeka S Playground (the five test users, this
-      # module, the demo site, settings), re-applied on every start. x-playground is ignored.
+      # The same blueprint.json as Omeka S Playground. On the first start it installs
+      # Omeka S from its `install` block (title, locale, timezone, administrator); on
+      # every start it applies the rest (the five test users, this module, the demo
+      # site, sample items). x-playground is ignored.
       OMEKA_BLUEPRINT: /var/www/html/volume/modules/Impersonate/blueprint.json
       # Keep the stack up if the blueprint fails (e.g. no network), instead of a restart loop
       OMEKA_BLUEPRINT_ON_ERROR: warn
@@ -43,12 +36,8 @@ services:
         EasyAdmin
         Adminer
 
-      # Auto-import sample data on first boot
-      OMEKA_CSV_IMPORT_FILE: /data/sample_data.csv
-
     volumes:
       - omekas_data:/var/www/html/volume:Z
-      - ./data:/data:ro
       - ./:/var/www/html/volume/modules/Impersonate
 
   mariadb:
