@@ -64,6 +64,17 @@ Impersonate lets trusted staff sign in as another user to reproduce issues or pr
   login, another authentication module) is terminated as above, never used to
   restore the administrator. The fingerprint lives only in the session data; it
   and the session ID are never logged.
+- **Server-side record of the active impersonation.** Omeka's database session
+  handler has no locking, and its write is an upsert: a request still running
+  on a session that another request has just rotated or invalidated writes its
+  stale copy back and recreates the old session. To keep such a copy from
+  being used to return to the administrator, the fingerprint is also stored in
+  the original administrator's user settings (`impersonate_active_session`, in
+  Omeka's existing `user_setting` table; no migration). Every request and every
+  return requires that record; ending, terminating or a new login revokes it.
+  As a consequence, **each administrator account has one active impersonation
+  at a time**: starting another one, for example in a second browser, ends the
+  previous one on its next request.
 - **Key-authenticated API requests are independent.** Requests to `/api` with
   `key_identity`/`key_credential` use a separate, non-persistent identity: they
   are neither affected by nor able to start, end or revalidate a browser
@@ -188,6 +199,27 @@ administrator. The module does not try to detect arbitrary providers.
   time the settings are saved, and ignored until then.
 - An impersonation now ends, signing the user out, as soon as the accounts or
   the minimum role change so that it would no longer be allowed.
+- Impersonations that were active before upgrading have no session binding or
+  server-side record, so they end on their next request; the administrator
+  signs in again.
+- An administrator can only have one active impersonation at a time.
+
+## Known limitation: concurrent requests and Omeka's session handler
+
+Omeka S 4.2.1's `Omeka\Session\SaveHandler\Db` neither locks sessions nor
+avoids recreating deleted ones. When one request rotates or invalidates a
+session (login, logout, the start or end of an impersonation) while another
+request on the same session is still running, the slower request writes its
+copy back under the old session ID. Reproduced in the integration environment:
+after Omeka's own logout, or after an impersonation starts, the old session ID
+is signed in as the administrator again. Only someone who holds the old
+session cookie can use it.
+
+The module protects what it owns: an impersonation session revived this way is
+terminated (its server-side record is gone) and can never return to the
+administrator. Session revival in general needs a fix in Omeka: for example
+updating only rows that still exist for sessions that were read from storage,
+or locking the row (`SELECT … FOR UPDATE` or `GET_LOCK()`) from read to write.
 
 ## Playground demo data
 
@@ -273,7 +305,8 @@ make test-e2e                               # Playwright, test/e2e
 ```
 
 `INTEGRATION_PORT` (default `8081`, bound to `127.0.0.1`) changes the port the
-browser tests use. `make integration-up` and `make integration-down` start and
+browser tests use. They assert the module's Spanish strings, the locale of the
+disposable environment; `E2E_LOCALE=en` expects the English ones instead. `make integration-up` and `make integration-down` start and
 remove the stack by hand for debugging; on failure the targets print redacted
 container and application logs.
 
