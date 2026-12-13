@@ -1,0 +1,111 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Impersonate\Permissions;
+
+use Impersonate\Module;
+
+/**
+ * Single source of truth for the Omeka S role hierarchy used by this module.
+ *
+ * Roles that are not listed here are rejected by the authorization checks; an
+ * unknown role must never be treated as a low-privileged role.
+ */
+final class RoleHierarchy
+{
+    public const DEFAULT_MINIMUM_ROLE = Module::DEFAULT_MINIMUM_ROLE;
+
+    /**
+     * Ordered from lowest to highest privileges.
+     *
+     * `super` is a legacy Omeka role. It is kept above `global_admin` so it can
+     * never be impersonated, but it is not offered in the configuration form.
+     *
+     * @var array<string, int>
+     */
+    private const RANKS = [
+        'researcher' => 1,
+        'author' => 2,
+        'reviewer' => 3,
+        'editor' => 4,
+        'site_admin' => 5,
+        'global_admin' => 6,
+        'super' => 7,
+    ];
+
+    /** @var string[] */
+    private const CONFIGURABLE = [
+        'researcher',
+        'author',
+        'reviewer',
+        'editor',
+        'site_admin',
+        'global_admin',
+    ];
+
+    private function __construct()
+    {
+    }
+
+    public static function isKnown(string $role): bool
+    {
+        return isset(self::RANKS[$role]);
+    }
+
+    public static function rank(string $role): ?int
+    {
+        return self::RANKS[$role] ?? null;
+    }
+
+    public static function outranks(string $higher, string $lower): bool
+    {
+        $higherRank = self::rank($higher);
+        $lowerRank = self::rank($lower);
+        return $higherRank !== null && $lowerRank !== null && $higherRank > $lowerRank;
+    }
+
+    /** @return string[] */
+    public static function configurableRoles(): array
+    {
+        return self::CONFIGURABLE;
+    }
+
+    /** @return array<string, string> */
+    public static function configurableRoleLabels(): array
+    {
+        return [
+            'researcher' => 'Researcher', // @translate
+            'author' => 'Author', // @translate
+            'reviewer' => 'Reviewer', // @translate
+            'editor' => 'Editor', // @translate
+            'site_admin' => 'Site Admin', // @translate
+            'global_admin' => 'Global Administrator', // @translate
+        ];
+    }
+
+    /**
+     * @param mixed $value
+     */
+    public static function normalizeMinimumRole($value): string
+    {
+        if (!is_string($value)) {
+            return self::DEFAULT_MINIMUM_ROLE;
+        }
+        $value = trim($value);
+        return in_array($value, self::CONFIGURABLE, true) ? $value : self::DEFAULT_MINIMUM_ROLE;
+    }
+
+    /** @return string[] */
+    public static function rolesAtLeast(string $minimumRole): array
+    {
+        $minimumRank = self::rank(self::normalizeMinimumRole($minimumRole));
+        $roles = [];
+        foreach (self::RANKS as $role => $rank) {
+            if ($minimumRank !== null && $rank >= $minimumRank) {
+                $roles[] = $role;
+            }
+        }
+        return $roles;
+    }
+}

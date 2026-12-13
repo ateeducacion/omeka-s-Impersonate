@@ -12,6 +12,16 @@ return [
             __DIR__ . '/../view',
         ],
     ],
+    'translator' => [
+        'translation_file_patterns' => [
+            [
+                'type' => 'gettext',
+                'base_dir' => dirname(__DIR__) . '/language',
+                'pattern' => '%s.mo',
+                'text_domain' => null,
+            ],
+        ],
+    ],
     'service_manager' => [
         'factories' => [
             Service\ImpersonationService::class => Service\Factory\ImpersonationServiceFactory::class,
@@ -24,68 +34,39 @@ return [
     ],
     'router' => [
         'routes' => [
-            'admin' => [
+            // Dedicated routes: a child of the admin route would be shadowed by
+            // Omeka's generic /admin/:controller[/:action] route.
+            'impersonate' => [
+                'type' => Literal::class,
+                'options' => [
+                    'route' => '/impersonate',
+                    'defaults' => [
+                        '__ADMIN__' => true,
+                    ],
+                ],
+                'may_terminate' => false,
                 'child_routes' => [
-                    'impersonate' => [
+                    'start' => [
                         'type' => Literal::class,
                         'options' => [
-                            'route' => '/impersonate',
-                        ],
-                        'may_terminate' => false,
-                        'child_routes' => [
-                            'start' => [
-                                'type' => Literal::class,
-                                'options' => [
-                                    'route' => '/start',
-                                    'defaults' => [
-                                        'controller' => Controller\ImpersonationController::class,
-                                        'action' => 'start',
-                                    ],
-                                ],
+                            'route' => '/start',
+                            'defaults' => [
+                                'controller' => Controller\ImpersonationController::class,
+                                'action' => 'start',
                             ],
-                            'end' => [
-                                'type' => Literal::class,
-                                'options' => [
-                                    'route' => '/end',
-                                    'defaults' => [
-                                        'controller' => Controller\ImpersonationController::class,
-                                        'action' => 'end',
-                                    ],
-                                ],
+                        ],
+                    ],
+                    'end' => [
+                        'type' => Literal::class,
+                        'options' => [
+                            'route' => '/end',
+                            'defaults' => [
+                                'controller' => Controller\ImpersonationController::class,
+                                'action' => 'end',
                             ],
                         ],
                     ],
                 ],
-            ],
-        ],
-    ],
-    'acl' => [
-        'resources' => [
-            Module::RESOURCE_NAME => [],
-            Controller\ImpersonationController::class => [
-                'privileges' => [
-                    Module::PRIVILEGE_MANAGE,
-                    'start',
-                    'end',
-                ],
-            ],
-        ],
-        'allow' => [
-            [
-                'roles' => ['global_admin'],
-                'resource' => Module::RESOURCE_NAME,
-                'privileges' => [Module::PRIVILEGE_MANAGE],
-            ],
-            [
-                'roles' => ['global_admin'],
-                'resource' => Controller\ImpersonationController::class,
-                'privileges' => ['start'],
-            ],
-            [
-                // Allow any role to end an active impersonation
-                'roles' => null,
-                'resource' => Controller\ImpersonationController::class,
-                'privileges' => ['end'],
             ],
         ],
     ],

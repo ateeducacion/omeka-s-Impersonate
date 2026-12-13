@@ -1,0 +1,20 @@
+{
+    // Mutation testing of Module.php and src/ with the unit suite: `make mutation`.
+    // There is deliberately no minimum score yet; read the escaped mutants in
+    // build/infection/infection.log and strengthen tests where they matter.
+    "source": {
+        "directories": ["."],
+        "excludes": [
+            "vendor", "test", "config", "view", "asset", "language", "data",
+            "node_modules", "build", ".agents", ".claude"
+        ]
+    },
+    "phpUnit": {"configDir": "test"},
+    "mutators": {"@default": true},
+    "logs": {
+        "text": "build/infection/infection.log",
+        "summary": "build/infection/summary.log",
+        "json": "build/infection/infection.json"
+    },
+    "tmpDir": "build/infection/tmp"
+}

@@ -38,3 +38,9 @@ test.php                 export-ignore
 /.phpunit.cache/        export-ignore
 /test/.phpunit.cache/   export-ignore
 /test/.phpunit.result.cache export-ignore
+
+# Test tooling configuration
+/infection.json5        export-ignore
+/package.json           export-ignore
+/package-lock.json      export-ignore
+/build/                 export-ignore

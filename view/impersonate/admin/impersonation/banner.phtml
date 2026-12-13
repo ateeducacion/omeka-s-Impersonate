@@ -60,7 +60,10 @@ $this->headStyle()->appendStyle(
         <span><?= $escape($impersonatedLabel); ?></span>
         <span class="impersonate-banner__original">(<?= $escape(sprintf($translate('Original admin: %s'), $originalLabel)); ?>)</span>
     </div>
-    <a href="<?= $this->url('admin/impersonate/end'); ?>" class="impersonate-banner__link" title="<?= $escape($translate('Return to admin')); ?>">
-        <?= $escape($translate('Return to admin')); ?>
-    </a>
+    <form method="post" action="<?= $this->url('impersonate/end'); ?>" class="impersonate-banner__form">
+        <input type="hidden" name="csrf" value="<?= $this->escapeHtmlAttr($endToken); ?>">
+        <button type="submit" class="impersonate-banner__link" title="<?= $escape($translate('Return to admin')); ?>">
+            <?= $escape($translate('Return to admin')); ?>
+        </button>
+    </form>
 </div>

@@ -1,0 +1,15 @@
+<?php
+/**
+ * @var int $targetId
+ * @var string $csrfToken
+ */
+
+$label = $this->translate('Impersonate this user');
+?>
+<li>
+    <form method="post" action="<?= $this->escapeHtmlAttr($this->url('impersonate/start')); ?>" class="impersonate-switch-form">
+        <input type="hidden" name="target_user_id" value="<?= $this->escapeHtmlAttr((string) $targetId); ?>">
+        <input type="hidden" name="csrf" value="<?= $this->escapeHtmlAttr($csrfToken); ?>">
+        <button type="submit" class="o-icon-user impersonate-switch-button" title="<?= $this->escapeHtmlAttr($label); ?>" aria-label="<?= $this->escapeHtmlAttr($label); ?>"></button>
+    </form>
+</li>

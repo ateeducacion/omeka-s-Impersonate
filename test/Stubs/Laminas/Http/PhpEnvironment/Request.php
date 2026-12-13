@@ -15,9 +15,13 @@ class Request
     {
         return $this->method === 'POST';
     }
-    public function getPost()
+    /** Mirrors Laminas: no name returns a Parameters-like object, never an array. */
+    public function getPost($name = null, $default = null)
     {
-        return $this->post;
+        if ($name === null) {
+            return new \ArrayObject(is_array($this->post) ? $this->post : []);
+        }
+        return is_array($this->post) ? ($this->post[$name] ?? $default) : $default;
     }
     public function getQuery($key, $default = null)
     {

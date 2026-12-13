@@ -9,12 +9,9 @@ use Laminas\Session\Storage\ArrayStorage;
 
 class Container implements ArrayAccess
 {
+    private static ?SessionManager $defaultManager = null;
     private string $name;
     private SessionManager $manager;
-    /** @var array */
-    public $tokenList = [];
-    /** @var mixed */
-    public $hash;
 
     public function __construct(string $name, ?SessionManager $manager = null)
     {
@@ -28,6 +25,16 @@ class Container implements ArrayAccess
         if (!$storage->offsetExists($this->name)) {
             $storage->offsetSet($this->name, []);
         }
+    }
+
+    public static function setDefaultManager(?SessionManager $manager = null): void
+    {
+        self::$defaultManager = $manager;
+    }
+
+    public static function getDefaultManager(): SessionManager
+    {
+        return self::$defaultManager ??= new SessionManager();
     }
 
     #[\ReturnTypeWillChange]
@@ -85,10 +92,19 @@ class Container implements ArrayAccess
             : null;
     }
 
-    public function __get(string $name)
+    /**
+     * Returns by reference, like Laminas' AbstractContainer, so writes such as
+     * `$container->tokenList[$id] = $token` (Laminas' Csrf validator) land in
+     * the session storage that other containers and resets see.
+     */
+    public function &__get(string $name)
     {
-        $ns = $this->getNamespace();
-        return $ns[$name] ?? null;
+        $namespace = &$this->manager->getStorage()[$this->name];
+        if (!array_key_exists($name, $namespace)) {
+            $missing = null;
+            return $missing;
+        }
+        return $namespace[$name];
     }
 
     public function __set(string $name, $value): void

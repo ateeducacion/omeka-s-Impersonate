@@ -1,0 +1,34 @@
+# Disposable environment for the integration and browser tests, layered on the
+# development docker-compose.yml. Use it through `make test-integration`,
+# `make test-e2e` or `make integration-up`/`integration-down`: those pass a
+# separate project name, so its containers and volumes never touch the
+# development stack, and they are removed (with `down -v`) after each run.
+services:
+  omekas:
+    # Omeka S 4.2.1 on PHP 8.4, pinned by digest for reproducible runs.
+    image: erseco/alpine-omeka-s:4.2@sha256:7c84f5167f287a48d396024e55dee5904084a6b5c2746bc27d3fd056bb369aa9
+    restart: "no"
+    ports: !override
+      - "127.0.0.1:${IMPERSONATE_TEST_PORT:-8081}:8080"
+    environment:
+      SITE_URL: http://localhost:${IMPERSONATE_TEST_PORT:-8081}
+      # Only what the tests need: this module and the blueprint fixtures.
+      OMEKA_MODULES: ""
+      OMEKA_CSV_IMPORT_FILE: ""
+      # Fixtures that fail to load must fail the run, not leave a half setup.
+      OMEKA_BLUEPRINT_ON_ERROR: abort
+    volumes:
+      # Logging and the marker the test bootstrap requires. Mounted read-only
+      # into the container only: no existing configuration is overwritten.
+      - ./test/Integration/local.config.php:/var/www/html/config/local.config.php:ro
+    healthcheck:
+      # Ready once the entrypoint has installed Omeka and applied the blueprint.
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:8080/login"]
+      interval: 5s
+      timeout: 5s
+      retries: 120
+      start_period: 30s
+
+  mariadb:
+    image: mariadb:11.4@sha256:221c31c85c2243416cd7067326bc803694243bcf1d1edd3e655bee3e3124a476
+    restart: "no"

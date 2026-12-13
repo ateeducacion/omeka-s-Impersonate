@@ -9,3 +9,9 @@ themes/
 /coverage.xml
 /.phpunit.cache/
 /.phpunit.result.cache
+
+# Test tooling output (make mutation, make test-e2e)
+/build/
+/node_modules/
+/test-results/
+/playwright-report/

@@ -11,6 +11,8 @@ class MvcEvent
     public $application;
     public $routeMatch;
     public $response;
+    public $request;
+    public $router;
     public $stopped = false;
     public function getApplication()
     {
@@ -19,6 +21,14 @@ class MvcEvent
     public function getRouteMatch()
     {
         return $this->routeMatch;
+    }
+    public function getRequest()
+    {
+        return $this->request;
+    }
+    public function getRouter()
+    {
+        return $this->router;
     }
     public function getResponse()
     {

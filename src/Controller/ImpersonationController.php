@@ -4,26 +4,28 @@ declare(strict_types=1);
 
 namespace Impersonate\Controller;
 
+use Doctrine\ORM\EntityManagerInterface;
+use Impersonate\Http\ClientIpAddress;
 use Impersonate\Service\ImpersonationService;
-use Laminas\Http\PhpEnvironment\Request as PhpRequest;
 use Laminas\Http\Response;
 use Laminas\Mvc\Controller\AbstractActionController;
-use Laminas\View\Model\ViewModel;
 use Omeka\Entity\User;
 use Omeka\Mvc\Exception\PermissionDeniedException;
-use Doctrine\ORM\EntityManagerInterface;
 
 class ImpersonationController extends AbstractActionController
 {
     private EntityManagerInterface $entityManager;
     private ImpersonationService $impersonationService;
+    private ClientIpAddress $clientIpAddress;
 
     public function __construct(
         EntityManagerInterface $entityManager,
-        ImpersonationService $impersonationService
+        ImpersonationService $impersonationService,
+        ?ClientIpAddress $clientIpAddress = null
     ) {
         $this->entityManager = $entityManager;
         $this->impersonationService = $impersonationService;
+        $this->clientIpAddress = $clientIpAddress ?? new ClientIpAddress();
     }
 
     public function startAction()
@@ -34,8 +36,12 @@ class ImpersonationController extends AbstractActionController
         }
 
         $params = $this->params()->fromPost();
-        $csrfToken = is_array($params) ? ($params['csrf'] ?? null) : null;
-        if (!$this->impersonationService->isCsrfTokenValid(ImpersonationService::CSRF_START, $csrfToken)) {
+        $params = is_array($params) ? $params : [];
+        $csrfToken = $params['csrf'] ?? null;
+        if (!is_string($csrfToken)
+            || !$this->impersonationService->isCsrfTokenValid(ImpersonationService::CSRF_START, $csrfToken)
+        ) {
+            $this->impersonationService->recordCsrfFailure('start', $this->getIpAddress());
             return $this->errorResponse(Response::STATUS_CODE_400, $this->translate('Invalid CSRF token.'));
         }
 
@@ -58,12 +64,15 @@ class ImpersonationController extends AbstractActionController
         try {
             $this->impersonationService->startImpersonation($targetUser, $this->getIpAddress());
         } catch (PermissionDeniedException $exception) {
-            $message = $exception->getMessage() ?: $this->translate('You are not allowed to impersonate this user.');
+            $message = $exception->getMessage() !== ''
+                ? $this->translate($exception->getMessage())
+                : $this->translate('You are not allowed to impersonate this user.');
             $this->messenger()->addError($message);
             return $this->errorResponse(Response::STATUS_CODE_403, $message);
         } catch (\RuntimeException $exception) {
-            $this->messenger()->addError($exception->getMessage());
-            return $this->errorResponse(Response::STATUS_CODE_409, $exception->getMessage());
+            $message = $this->translate($exception->getMessage());
+            $this->messenger()->addError($message);
+            return $this->errorResponse(Response::STATUS_CODE_409, $message);
         }
 
         $displayName = $targetUser->getName() ?: $targetUser->getEmail();
@@ -79,32 +88,46 @@ class ImpersonationController extends AbstractActionController
             return $this->methodNotAllowed();
         }
 
-        $csrfToken = $this->params()->fromPost('csrf');
-        if (!$this->impersonationService->isCsrfTokenValid(ImpersonationService::CSRF_END, $csrfToken)) {
+        $params = $this->params()->fromPost();
+        $params = is_array($params) ? $params : [];
+        $csrfToken = $params['csrf'] ?? null;
+        if (!is_string($csrfToken)
+            || !$this->impersonationService->isCsrfTokenValid(ImpersonationService::CSRF_END, $csrfToken)
+        ) {
+            $this->impersonationService->recordCsrfFailure('end', $this->getIpAddress());
             return $this->errorResponse(Response::STATUS_CODE_400, $this->translate('Invalid CSRF token.'));
         }
 
         try {
             $this->impersonationService->endImpersonation($this->getIpAddress());
         } catch (PermissionDeniedException $exception) {
-            $message = $exception->getMessage() ?: $this->translate('No impersonation session is active.');
+            $message = $exception->getMessage() !== ''
+                ? $this->translate($exception->getMessage())
+                : $this->translate('No impersonation session is active.');
             $this->messenger()->addError($message);
             return $this->errorResponse(Response::STATUS_CODE_403, $message);
         } catch (\RuntimeException $exception) {
-            $this->messenger()->addError($exception->getMessage());
-            return $this->errorResponse(Response::STATUS_CODE_500, $exception->getMessage());
+            $message = $this->translate($exception->getMessage());
+            $this->messenger()->addError($message);
+            return $this->errorResponse(Response::STATUS_CODE_500, $message);
         }
 
         $this->messenger()->addSuccess(
             $this->translate('Impersonation ended. You have been restored as administrator.')
         );
 
-        return $this->redirect()->toRoute('admin/user');
+        return $this->redirect()->toRoute('admin/default', [
+            'controller' => 'user',
+            'action' => 'browse',
+        ]);
     }
 
     private function sanitizeUserId($raw): ?int
     {
-        if ($raw === null || $raw === '') {
+        if (!is_int($raw) && !is_string($raw)) {
+            return null;
+        }
+        if ($raw === '') {
             return null;
         }
 
@@ -114,23 +137,7 @@ class ImpersonationController extends AbstractActionController
 
     private function getIpAddress(): string
     {
-        $request = $this->getRequest();
-        if ($request instanceof PhpRequest) {
-            $forwarded = (string) $request->getServer('HTTP_X_FORWARDED_FOR', '');
-            if ($forwarded) {
-                $parts = array_map('trim', explode(',', $forwarded));
-                if (!empty($parts[0])) {
-                    return $parts[0];
-                }
-            }
-
-            $remote = (string) $request->getServer('REMOTE_ADDR', '');
-            if ($remote !== '') {
-                return $remote;
-            }
-        }
-
-        return 'unknown';
+        return $this->clientIpAddress->resolve($this->getRequest());
     }
 
     private function errorResponse(int $statusCode, string $message)

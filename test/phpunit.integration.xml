@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+    Integration tests against a real Omeka S installation with this module
+    enabled (see "Integration tests" in the README). They boot Omeka, use its
+    database, session save handler and logger, and drive its HTTP server.
+    Each test runs in its own process, like a web request: PHP session state
+    (the SID constant, the registered save handler) cannot be reset in-process.
+-->
+<phpunit
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:noNamespaceSchemaLocation="https://schema.phpunit.de/9.6/phpunit.xsd"
+    colors="true"
+    backupGlobals="false"
+    stderr="true"
+    processIsolation="true"
+    bootstrap="./Integration/bootstrap.php"
+    >
+    <php>
+        <ini name="session.use_cookies" value="0"/>
+        <ini name="session.cache_limiter" value=""/>
+    </php>
+    <testsuites>
+        <testsuite name="Integration">
+            <directory>./Integration</directory>
+        </testsuite>
+    </testsuites>
+</phpunit>
