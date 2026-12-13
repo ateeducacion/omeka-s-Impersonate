@@ -1,0 +1,18 @@
+<?php
+
+declare(strict_types=1);
+
+// Runs inside an Omeka S installation; OMEKA_ROOT defaults to the path used by
+// the docker-compose stack. Omeka's autoloader is registered after the module's
+// development autoloader and prepended, so the real Omeka and Laminas classes
+// take precedence over the unit-test stubs.
+$omekaRoot = getenv('OMEKA_ROOT') ?: '/var/www/html';
+if (!is_file($omekaRoot . '/bootstrap.php')) {
+    fwrite(STDERR, "Omeka S was not found at $omekaRoot (set OMEKA_ROOT).\n");
+    exit(1);
+}
+// Omeka's bootstrap changes the working directory; PHPUnit still resolves the
+// test suite relative to the original one.
+$workingDirectory = getcwd();
+require $omekaRoot . '/bootstrap.php';
+chdir($workingDirectory);

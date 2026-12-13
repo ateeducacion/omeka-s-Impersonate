@@ -34,9 +34,14 @@ final class RecordingLogger
 
     private function record(string $level, $message, array $context): void
     {
+        // The message is "<event> <json payload>"; split it so tests can
+        // assert the event and the payload that a file log actually persists.
+        [$event, $json] = array_pad(explode(' ', (string) $message, 2), 2, '');
         $this->records[] = [
             'level' => $level,
             'message' => (string) $message,
+            'event' => $event,
+            'payload' => json_decode($json, true),
             'context' => $context,
         ];
     }

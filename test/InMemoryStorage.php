@@ -13,6 +13,10 @@ final class InMemoryStorage implements StorageInterface
 {
     /** @var mixed|null */
     private $data;
+    /** @var array<int, mixed> Every identity written, in order. */
+    public array $writes = [];
+    /** Failure injection: make the next writes throw. */
+    public bool $failWrites = false;
 
     public function isEmpty(): bool
     {
@@ -28,6 +32,10 @@ final class InMemoryStorage implements StorageInterface
     /** @param mixed $contents */
     public function write($contents): void
     {
+        if ($this->failWrites) {
+            throw new \RuntimeException('authentication storage unavailable');
+        }
+        $this->writes[] = $contents;
         $this->data = $contents;
     }
 

@@ -9,6 +9,7 @@ use Impersonate\Log\ImpersonationAuditLogger;
 use Impersonate\Module;
 use Impersonate\Service\ImpersonationService;
 use Laminas\Authentication\AuthenticationService;
+use Laminas\Authentication\Storage\StorageInterface;
 use Laminas\Session\Container;
 use Laminas\Session\SessionManager;
 use Laminas\Validator\Csrf;
@@ -56,9 +57,10 @@ final class ImpersonationServiceTest extends TestCase
             /** @var bool[] */
             public array $regenerated = [];
 
-            public function regenerateId(bool $deleteOldSession = false): void
+            public function regenerateId(bool $deleteOldSession = true)
             {
                 $this->regenerated[] = $deleteOldSession;
+                return parent::regenerateId($deleteOldSession);
             }
         };
 
@@ -155,8 +157,9 @@ final class ImpersonationServiceTest extends TestCase
         $originalBefore = $session->offsetGet(ImpersonationService::SESSION_ORIGINAL);
         $impersonatedBefore = $session->offsetGet(ImpersonationService::SESSION_IMPERSONATED);
 
-        // The impersonated identity would otherwise be allowed to impersonate the editor.
-        $this->assertTrue($service->canImpersonate($editor));
+        // The impersonated site admin outranks the editor, but no start control
+        // may be offered while an impersonation is active.
+        $this->assertFalse($service->canImpersonate($editor));
 
         try {
             $service->startImpersonation($editor, '192.0.2.2');
@@ -538,8 +541,15 @@ final class ImpersonationServiceTest extends TestCase
 
         $this->assertSame(
             ['impersonation.start', 'impersonation.end'],
-            array_column($logger->records, 'message')
+            array_column($logger->records, 'event')
         );
+        foreach ($logger->records as $record) {
+            // The message itself carries the payload, because Omeka's file log
+            // writes only the message.
+            $this->assertSame($record['context'], $record['payload']);
+            $this->assertSame($record['event'], $record['payload']['event']);
+            $this->assertMatchesRegularExpression('/^\d{4}-\d{2}-\d{2}T/', $record['payload']['timestamp']);
+        }
 
         $start = $logger->records[0]['context'];
         $this->assertSame('start', $start['operation']);
@@ -583,7 +593,7 @@ final class ImpersonationServiceTest extends TestCase
         $this->assertCount(1, $logger->records);
         $record = $logger->records[0];
         $this->assertSame('warning', $record['level']);
-        $this->assertSame('impersonation.nested_attempt', $record['message']);
+        $this->assertSame('impersonation.nested_attempt', $record['event']);
         $this->assertSame('nested_session', $record['context']['reason']);
         $this->assertSame($this->admin->getId(), $record['context']['original_admin_id']);
         $this->assertSame($editor->getId(), $record['context']['target_user_id']);
@@ -607,7 +617,7 @@ final class ImpersonationServiceTest extends TestCase
         }
 
         $record = $logger->records[0];
-        $this->assertSame('impersonation.start_denied', $record['message']);
+        $this->assertSame('impersonation.start_denied', $record['event']);
         $this->assertSame('self_impersonation', $record['context']['reason']);
         $this->assertSame($this->admin->getId(), $record['context']['original_admin_id']);
         $this->assertSame($this->admin->getId(), $record['context']['target_user_id']);
@@ -637,6 +647,8 @@ final class ImpersonationServiceTest extends TestCase
         }
         $encoded = json_encode($context);
         $this->assertStringNotContainsString('secret', $encoded);
+        $this->assertStringNotContainsString('secret', $logger->records[0]['message']);
+        $this->assertSame($context, $logger->records[0]['payload']);
     }
 
     public function testAuditLoggerFallsBackToLaminasLevelNames(): void
@@ -658,7 +670,8 @@ final class ImpersonationServiceTest extends TestCase
         $audit->error('error.event', ['ip' => '192.0.2.2']);
 
         $this->assertSame(['warn', 'err'], array_column($logger->records, 0));
-        $this->assertSame(['warning.event', 'error.event'], array_column($logger->records, 1));
+        $this->assertStringStartsWith('warning.event {"event":"warning.event",', $logger->records[0][1]);
+        $this->assertStringStartsWith('error.event {"event":"error.event",', $logger->records[1][1]);
         $this->assertSame(
             ['event' => 'warning.event', 'ip' => '192.0.2.1'],
             array_intersect_key(
@@ -722,51 +735,369 @@ final class ImpersonationServiceTest extends TestCase
         $this->assertSame([], $this->sessionManager->regenerated);
     }
 
-    public function testEndInvalidatesSessionWhenOriginalAccountIsMissing(): void
+    /**
+     * Puts the session in the state a successful start leaves behind, without
+     * going through startImpersonation(), so each invariant can be broken alone.
+     */
+    private function activeImpersonation(User $original, User $impersonated): Container
     {
-        $this->users = [$this->admin, $this->target];
-        $this->storage->write($this->target);
-        $service = $this->service();
         $container = $this->session();
-        $container->offsetSet(ImpersonationService::SESSION_ORIGINAL, ['user_id' => 999]);
-        $container->offsetSet(
-            ImpersonationService::SESSION_IMPERSONATED,
-            ['user_id' => $this->target->getId()]
-        );
-
-        try {
-            $service->endImpersonation('127.0.0.1');
-            $this->fail('a deleted original user must be rejected');
-        } catch (\RuntimeException $exception) {
-            $this->assertSame('The original administrator account no longer exists.', $exception->getMessage());
-        }
-
-        $this->assertTrue($this->storage->isEmpty(), 'the invalid impersonation session must be discarded');
-        $this->assertSame([true], $this->sessionManager->regenerated);
-        $this->assertFalse($container->offsetExists(ImpersonationService::SESSION_ORIGINAL));
-        $this->assertFalse($container->offsetExists(ImpersonationService::SESSION_IMPERSONATED));
+        $container->offsetSet(ImpersonationService::SESSION_ORIGINAL, ['user_id' => $original->getId()]);
+        $container->offsetSet(ImpersonationService::SESSION_IMPERSONATED, ['user_id' => $impersonated->getId()]);
+        $this->storage->write($impersonated);
+        $this->storage->writes = [];
+        return $container;
     }
 
-    public function testEndInvalidatesSessionWhenOriginalAccountIsInactive(): void
+    private function assertTerminated(Container $container, RecordingLogger $logger, string $reason): void
     {
-        $this->users = [$this->admin, $this->target];
-        $this->admin->setIsActive(false);
-        $this->storage->write($this->target);
-        $service = $this->service();
-        $container = $this->session();
-        $container->offsetSet(ImpersonationService::SESSION_ORIGINAL, ['user_id' => $this->admin->getId()]);
-        $container->offsetSet(ImpersonationService::SESSION_IMPERSONATED, ['user_id' => $this->target->getId()]);
+        $this->assertTrue($this->storage->isEmpty(), 'the user must be signed out');
+        $this->assertNotContains($this->admin, $this->storage->writes, 'the admin must never be restored');
+        $this->assertFalse($container->offsetExists(ImpersonationService::SESSION_ORIGINAL));
+        $this->assertFalse($container->offsetExists(ImpersonationService::SESSION_IMPERSONATED));
+        $this->assertSame([true], $this->sessionManager->regenerated, 'the session ID must rotate');
+        $this->assertSame('impersonation.terminated', $logger->records[0]['event']);
+        $this->assertSame($reason, $logger->records[0]['context']['reason']);
+    }
+
+    /** @return array<string, array{callable, string}> */
+    public static function brokenInvariants(): array
+    {
+        return [
+            'original account deleted' => [function (self $test) {
+                $test->users = [$test->target];
+            }, 'original_account_missing'],
+            'original account deactivated' => [function (self $test) {
+                $test->admin->setIsActive(false);
+            }, 'original_account_inactive'],
+            'impersonated account deactivated' => [function (self $test) {
+                $test->target->setIsActive(false);
+            }, 'target_inactive'],
+            'original demoted below the minimum role' => [function (self $test) {
+                $test->admin->setRole('site_admin');
+            }, 'original_below_minimum'],
+            'minimum role raised above the original' => [function (self $test) {
+                $test->admin->setRole('site_admin');
+                $test->settings->set('impersonate_min_role', 'site_admin');
+                $test->target->setRole('site_admin');
+            }, 'insufficient_privilege'],
+            'target promoted to the original role' => [function (self $test) {
+                $test->target->setRole('global_admin');
+            }, 'insufficient_privilege'],
+            'target promoted above the original' => [function (self $test) {
+                $test->target->setRole('super');
+            }, 'insufficient_privilege'],
+            'original role no longer recognized' => [function (self $test) {
+                $test->admin->setRole('retired_role');
+            }, 'unknown_role'],
+            'impersonated role no longer recognized' => [function (self $test) {
+                $test->target->setRole('retired_role');
+            }, 'unknown_role'],
+            'another identity signed in' => [function (self $test) {
+                $test->storage->write(new User(3, 'other@example.com', 'researcher'));
+            }, 'identity_mismatch'],
+            'only the original half of the state' => [function (self $test) {
+                $test->session()->offsetUnset(ImpersonationService::SESSION_IMPERSONATED);
+            }, 'malformed_state'],
+            'only the impersonated half of the state' => [function (self $test) {
+                $test->session()->offsetUnset(ImpersonationService::SESSION_ORIGINAL);
+            }, 'malformed_state'],
+        ];
+    }
+
+    /** @dataProvider brokenInvariants */
+    public function testEachRequestTerminatesAnImpersonationThatBreaksAnInvariant(
+        callable $break,
+        string $reason
+    ): void {
+        $container = $this->activeImpersonation($this->admin, $this->target);
+        $logger = new RecordingLogger();
+        $service = $this->serviceWithAudit($logger);
+        $this->assertFalse($service->enforceSessionInvariants('192.0.2.1'), 'a valid session is left alone');
+        $this->assertTrue($service->isImpersonating());
+        $end = $service->getCsrfToken(ImpersonationService::CSRF_END);
+
+        $break($this);
+        $this->assertFalse($service->isImpersonating());
+        $this->assertTrue($service->enforceSessionInvariants('192.0.2.1'));
+
+        $this->assertTerminated($container, $logger, $reason);
+        $this->assertSame('revalidate', $logger->records[0]['context']['operation']);
+        $this->assertFalse(
+            $service->isCsrfTokenValid(ImpersonationService::CSRF_END, $end),
+            'a terminated session must not keep a usable end token'
+        );
+    }
+
+    /** @dataProvider brokenInvariants */
+    public function testEndTerminatesInsteadOfRestoringWhenAnInvariantIsBroken(
+        callable $break,
+        string $reason
+    ): void {
+        $container = $this->activeImpersonation($this->admin, $this->target);
+        $logger = new RecordingLogger();
+        $service = $this->serviceWithAudit($logger);
+        $break($this);
 
         try {
-            $service->endImpersonation('127.0.0.1');
-            $this->fail('an inactive original user must not be restored');
+            $service->endImpersonation('192.0.2.1');
+            $this->fail('A broken impersonation must not be ended by restoring the admin.');
+        } catch (PermissionDeniedException $exception) {
+            $this->assertSame(
+                'The impersonation session is no longer valid. Please sign in again.',
+                $exception->getMessage()
+            );
+        }
+
+        $this->assertTerminated($container, $logger, $reason);
+        $this->assertSame('end', $logger->records[0]['context']['operation']);
+    }
+
+    public function testStateWithoutAnIdentityIsDiscardedWithoutASignOutRedirect(): void
+    {
+        $container = $this->activeImpersonation($this->admin, $this->target);
+        $this->storage->clear();
+        $logger = new RecordingLogger();
+
+        $this->assertFalse($this->serviceWithAudit($logger)->enforceSessionInvariants('192.0.2.1'));
+
+        $this->assertFalse($container->offsetExists(ImpersonationService::SESSION_ORIGINAL));
+        $this->assertSame('identity_mismatch', $logger->records[0]['context']['reason']);
+    }
+
+    /**
+     * After the impersonated account loses its session identity, an
+     * independent sign-in as that same account must not revive the state.
+     */
+    public function testStaleStateCannotBecomeValidAgainAfterReauthentication(): void
+    {
+        $container = $this->activeImpersonation($this->admin, $this->target);
+        $service = $this->service();
+
+        $this->storage->clear();
+        $service->enforceSessionInvariants('192.0.2.1');
+        $this->storage->write($this->target);
+
+        $this->assertFalse($service->isImpersonating());
+        $this->assertFalse($container->offsetExists(ImpersonationService::SESSION_ORIGINAL));
+        try {
+            $service->endImpersonation('192.0.2.1');
+            $this->fail('The target must not be able to return to the admin account.');
+        } catch (PermissionDeniedException $exception) {
+            $this->assertSame('Impersonation session not found.', $exception->getMessage());
+        }
+        $this->assertSame($this->target, $this->storage->read());
+    }
+
+    public function testRequestsWithoutImpersonationStateAreLeftAlone(): void
+    {
+        $logger = new RecordingLogger();
+        $this->assertFalse($this->serviceWithAudit($logger)->enforceSessionInvariants('192.0.2.1'));
+        $this->assertSame($this->admin, $this->storage->read());
+        $this->assertSame([], $this->sessionManager->regenerated);
+        $this->assertSame([], $logger->records);
+    }
+
+    /** @return array<string, array{mixed}> */
+    public static function malformedUserIds(): array
+    {
+        return [
+            'zero' => [0],
+            'negative' => [-1],
+            'numeric string' => ['1'],
+            'float' => [1.0],
+            'boolean' => [true],
+            'array' => [[1]],
+            'object' => [new \stdClass()],
+            'null' => [null],
+        ];
+    }
+
+    /** @dataProvider malformedUserIds */
+    public function testMalformedOriginalUserIdTerminatesTheSession($userId): void
+    {
+        $container = $this->activeImpersonation($this->admin, $this->target);
+        $container->offsetSet(ImpersonationService::SESSION_ORIGINAL, ['user_id' => $userId]);
+        $logger = new RecordingLogger();
+        $service = $this->serviceWithAudit($logger);
+
+        $this->assertFalse($service->isImpersonating());
+        $this->assertNull($service->getOriginalAdmin());
+        $this->assertTrue($service->enforceSessionInvariants('192.0.2.1'));
+        $this->assertTerminated($container, $logger, 'malformed_state');
+    }
+
+    /** @dataProvider malformedUserIds */
+    public function testMalformedImpersonatedUserIdTerminatesTheSession($userId): void
+    {
+        $container = $this->activeImpersonation($this->admin, $this->target);
+        $container->offsetSet(ImpersonationService::SESSION_IMPERSONATED, ['user_id' => $userId]);
+        $logger = new RecordingLogger();
+        $service = $this->serviceWithAudit($logger);
+
+        $this->assertFalse($service->isImpersonating());
+        $this->assertNull($service->getImpersonatedUser());
+        $this->assertTrue($service->enforceSessionInvariants('192.0.2.1'));
+        $this->assertTerminated($container, $logger, 'malformed_state');
+    }
+
+    public function testIdenticalOriginalAndImpersonatedIdsAreMalformed(): void
+    {
+        $container = $this->activeImpersonation($this->admin, $this->target);
+        $container->offsetSet(ImpersonationService::SESSION_ORIGINAL, ['user_id' => $this->target->getId()]);
+        $logger = new RecordingLogger();
+
+        $this->assertTrue($this->serviceWithAudit($logger)->enforceSessionInvariants('192.0.2.1'));
+        $this->assertTerminated($container, $logger, 'malformed_state');
+    }
+
+    public function testStartAbortsWithoutChangesWhenTheSessionIdCannotRotate(): void
+    {
+        $this->sessionManager->failRegeneration = true;
+        $this->storage->writes = [];
+        $logger = new RecordingLogger();
+        $service = $this->serviceWithAudit($logger);
+
+        try {
+            $service->startImpersonation($this->target, '192.0.2.1');
+            $this->fail('An unrotated session must not carry the new identity.');
         } catch (\RuntimeException $exception) {
-            $this->assertSame('The original administrator account is not active.', $exception->getMessage());
+            $this->assertSame(
+                'The session could not be secured, so impersonation was not started.',
+                $exception->getMessage()
+            );
+        }
+
+        $this->assertSame($this->admin, $this->storage->read());
+        $this->assertSame([], $this->storage->writes);
+        $this->assertFalse($this->session()->offsetExists(ImpersonationService::SESSION_ORIGINAL));
+        $this->assertSame('session_rotation_failed', $logger->records[0]['context']['reason']);
+    }
+
+    public function testStartSignsOutWhenTheIdentityCannotBeWritten(): void
+    {
+        $this->storage->failWrites = true;
+        $logger = new RecordingLogger();
+        $service = $this->serviceWithAudit($logger);
+
+        try {
+            $service->startImpersonation($this->target, '192.0.2.1');
+            $this->fail('A half-applied start must not survive.');
+        } catch (\RuntimeException $exception) {
+            $this->assertSame('Impersonation could not be started. Please sign in again.', $exception->getMessage());
         }
 
         $this->assertTrue($this->storage->isEmpty());
-        $this->assertSame([true], $this->sessionManager->regenerated);
+        $this->assertFalse($this->session()->offsetExists(ImpersonationService::SESSION_ORIGINAL));
+        $this->assertFalse($this->session()->offsetExists(ImpersonationService::SESSION_IMPERSONATED));
+        $this->assertSame('transition_failed', $logger->records[0]['context']['reason']);
+        $this->assertSame([true, true], $this->sessionManager->regenerated);
+    }
+
+    public function testEndNeverExposesTheAdminWhenTheSessionIdCannotRotate(): void
+    {
+        $container = $this->activeImpersonation($this->admin, $this->target);
+        $this->sessionManager->failRegeneration = true;
+        $logger = new RecordingLogger();
+        $service = $this->serviceWithAudit($logger);
+
+        try {
+            $service->endImpersonation('192.0.2.1');
+            $this->fail('The admin must not be restored into an unrotated session.');
+        } catch (\RuntimeException $exception) {
+            $this->assertSame(
+                'The session could not be invalidated and was destroyed.',
+                $exception->getMessage()
+            );
+        }
+
+        $this->assertSame([], $this->storage->writes, 'the admin identity was never written');
+        $this->assertTrue($this->storage->isEmpty());
+        $this->assertSame(1, $this->sessionManager->destroyed, 'the session is destroyed as a last resort');
+        $this->assertSame(
+            ['send_expire_cookie' => true, 'clear_storage' => true],
+            $this->sessionManager->destroyOptions,
+            'the browser must drop the cookie and the session data must be wiped'
+        );
+        $this->assertSame('impersonation.restore_failed', $logger->records[0]['event']);
+        $this->assertSame('transition_failed', $logger->records[0]['context']['reason']);
+    }
+
+    public function testEndSignsOutWhenTheAdminCannotBeWritten(): void
+    {
+        $container = $this->activeImpersonation($this->admin, $this->target);
+        $this->storage->failWrites = true;
+        $logger = new RecordingLogger();
+        $service = $this->serviceWithAudit($logger);
+
+        try {
+            $service->endImpersonation('192.0.2.1');
+            $this->fail('A failed restore must sign out.');
+        } catch (\RuntimeException $exception) {
+            $this->assertSame(
+                'The administrator session could not be restored. Please sign in again.',
+                $exception->getMessage()
+            );
+        }
+
+        $this->assertTrue($this->storage->isEmpty());
         $this->assertFalse($container->offsetExists(ImpersonationService::SESSION_ORIGINAL));
+        $this->assertSame([true, true], $this->sessionManager->regenerated);
+        $this->assertSame('impersonation.restore_failed', $logger->records[0]['event']);
+    }
+
+    public function testEndRotatesTheSessionBeforeWritingTheAdmin(): void
+    {
+        $this->activeImpersonation($this->admin, $this->target);
+        $before = $this->sessionManager->getId();
+        $spy = new class ($this->storage, $this->sessionManager) implements StorageInterface {
+            public ?string $idAtWrite = null;
+            private InMemoryStorage $inner;
+            private SessionManager $manager;
+            public function __construct(InMemoryStorage $inner, SessionManager $manager)
+            {
+                $this->inner = $inner;
+                $this->manager = $manager;
+            }
+            public function isEmpty(): bool
+            {
+                return $this->inner->isEmpty();
+            }
+            public function read()
+            {
+                return $this->inner->read();
+            }
+            public function write($contents): void
+            {
+                $this->idAtWrite = $this->manager->getId();
+                $this->inner->write($contents);
+            }
+            public function clear(): void
+            {
+                $this->inner->clear();
+            }
+        };
+        $this->authenticationService = new AuthenticationService(null, $spy);
+
+        $this->service()->endImpersonation('192.0.2.1');
+
+        $this->assertSame($this->admin, $this->storage->read());
+        $this->assertNotNull($spy->idAtWrite);
+        $this->assertNotSame($before, $spy->idAtWrite, 'the admin is written only into a rotated session');
+    }
+
+    public function testAccessDeniedByTheAclIsAudited(): void
+    {
+        $editor = new User(8, 'editor@example.com', 'editor');
+        $this->storage->write($editor);
+        $logger = new RecordingLogger();
+
+        $this->serviceWithAudit($logger)->recordAccessDenied('start', '192.0.2.1');
+
+        $this->assertSame('impersonation.start_denied', $logger->records[0]['event']);
+        $this->assertSame('acl_denied', $logger->records[0]['context']['reason']);
+        $this->assertSame(8, $logger->records[0]['context']['current_user_id']);
+        $this->assertSame('editor', $logger->records[0]['context']['current_role']);
     }
 
     public function testMalformedImpersonationStateBlocksANewStartWithoutOverwritingIt(): void
@@ -801,28 +1132,6 @@ final class ImpersonationServiceTest extends TestCase
         $this->assertSame([], $this->sessionManager->regenerated);
     }
 
-    public function testEndRejectsMalformedStateWithoutChangingAuthentication(): void
-    {
-        $this->users = [$this->admin, $this->target];
-        $this->storage->write($this->target);
-        $service = $this->service();
-        $container = $this->session();
-        $container->offsetSet(ImpersonationService::SESSION_IMPERSONATED, ['user_id' => $this->target->getId()]);
-
-        foreach (['not-an-array', ['user_id' => 0], ['user_id' => 'not-an-id']] as $original) {
-            $container->offsetSet(ImpersonationService::SESSION_ORIGINAL, $original);
-            try {
-                $service->endImpersonation('192.0.2.1');
-                $this->fail('a malformed original state must be rejected');
-            } catch (PermissionDeniedException $exception) {
-                $this->assertSame('Impersonation session not found.', $exception->getMessage());
-            }
-            $this->assertSame($this->target, $this->storage->read());
-            $this->assertSame([], $this->sessionManager->regenerated);
-            $this->assertSame($original, $container->offsetGet(ImpersonationService::SESSION_ORIGINAL));
-        }
-    }
-
     /** @return array<string, array{mixed, ?int}> */
     public static function foreignImpersonationStates(): array
     {
@@ -849,7 +1158,7 @@ final class ImpersonationServiceTest extends TestCase
         if ($currentUserId !== null) {
             $this->storage->write($currentUserId === 3 ? $other : $this->target);
         }
-        $before = $this->storage->isEmpty() ? null : $this->storage->read();
+        $this->storage->writes = [];
         $logger = new RecordingLogger();
         $service = $this->serviceWithAudit($logger);
         $container = $this->session();
@@ -860,14 +1169,37 @@ final class ImpersonationServiceTest extends TestCase
             $service->endImpersonation('192.0.2.1');
             $this->fail('A foreign identity must not be restored to the original admin.');
         } catch (PermissionDeniedException $exception) {
-            $this->assertSame('Impersonation session not found.', $exception->getMessage());
+            $this->assertSame(
+                'The impersonation session is no longer valid. Please sign in again.',
+                $exception->getMessage()
+            );
         }
 
-        $this->assertSame($before, $this->storage->isEmpty() ? null : $this->storage->read());
+        $this->assertTrue($this->storage->isEmpty(), 'whoever holds the session is signed out');
+        $this->assertNotContains($this->admin, $this->storage->writes);
         $this->assertFalse($container->offsetExists(ImpersonationService::SESSION_ORIGINAL));
         $this->assertFalse($container->offsetExists(ImpersonationService::SESSION_IMPERSONATED));
-        $this->assertSame('impersonation.end_denied', $logger->records[0]['message']);
-        $this->assertSame('identity_mismatch', $logger->records[0]['context']['reason']);
+        $this->assertSame('impersonation.terminated', $logger->records[0]['event']);
+        $this->assertSame(
+            $impersonatedState === 'not-an-array' ? 'malformed_state' : 'identity_mismatch',
+            $logger->records[0]['context']['reason']
+        );
+    }
+
+    public function testEqualRoleRejectionIsAuditedAsInsufficientPrivilege(): void
+    {
+        $peer = new User(7, 'other-admin@example.com', 'global_admin');
+        $this->users[] = $peer;
+        $logger = new RecordingLogger();
+        $service = $this->serviceWithAudit($logger);
+
+        try {
+            $service->startImpersonation($peer, '192.0.2.1');
+            $this->fail('An equal-role target must be rejected.');
+        } catch (PermissionDeniedException $exception) {
+            $this->assertSame('impersonation.start_denied', $logger->records[0]['event']);
+            $this->assertSame('insufficient_privilege', $logger->records[0]['context']['reason']);
+        }
     }
 
     public function testInactiveUserCannotBeImpersonated(): void
@@ -891,8 +1223,13 @@ final class ImpersonationServiceTest extends TestCase
     public function testDiscardImpersonationStateKeepsTheIdentity(): void
     {
         $this->service->startImpersonation($this->target, '192.0.2.1');
+        $end = $this->service->getCsrfToken(ImpersonationService::CSRF_END);
         $this->service->discardImpersonationState();
 
+        $this->assertFalse(
+            $this->service->isCsrfTokenValid(ImpersonationService::CSRF_END, $end),
+            'tokens issued to the previous identity must not survive a login'
+        );
         $this->assertSame($this->target, $this->storage->read());
         $this->assertFalse($this->service->isImpersonating());
         $this->assertFalse($this->session()->offsetExists(ImpersonationService::SESSION_ORIGINAL));
@@ -967,25 +1304,17 @@ final class ImpersonationServiceTest extends TestCase
         );
     }
 
-    public function testOriginalAdminIsReadFromSession(): void
+    public function testOriginalAdminIsOnlyExposedForAValidImpersonation(): void
     {
-        $admin = new User(100, 'admin@example.com', 'global_admin');
-        $this->users = [$admin];
         $service = $this->service();
-        $container = $this->session();
-
         $this->assertNull($service->getOriginalAdmin());
 
-        $container->offsetSet(ImpersonationService::SESSION_ORIGINAL, ['user_id' => 999]);
-        $this->assertNull($service->getOriginalAdmin());
+        $container = $this->activeImpersonation($this->admin, $this->target);
+        $this->assertSame($this->admin, $service->getOriginalAdmin());
 
-        $container->offsetSet(ImpersonationService::SESSION_ORIGINAL, ['user_id' => 0]);
-        $this->assertNull($service->getOriginalAdmin());
-
-        $container->offsetSet(ImpersonationService::SESSION_ORIGINAL, ['user_id' => $admin->getId()]);
-        $this->assertSame($admin, $service->getOriginalAdmin());
-
-        $container->offsetSet(ImpersonationService::SESSION_ORIGINAL, 'not-an-array');
-        $this->assertNull($service->getOriginalAdmin());
+        foreach ([['user_id' => 999], ['user_id' => 0], 'not-an-array'] as $state) {
+            $container->offsetSet(ImpersonationService::SESSION_ORIGINAL, $state);
+            $this->assertNull($service->getOriginalAdmin());
+        }
     }
 }

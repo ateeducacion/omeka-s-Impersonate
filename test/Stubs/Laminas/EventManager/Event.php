@@ -7,12 +7,18 @@ namespace Laminas\EventManager;
 class Event
 {
     private $target;
-    public function __construct($name = null, $target = null)
+    private array $params;
+    public function __construct($name = null, $target = null, array $params = [])
     {
         $this->target = $target;
+        $this->params = $params;
     }
     public function getTarget()
     {
         return $this->target;
+    }
+    public function getParam($name, $default = null)
+    {
+        return $this->params[$name] ?? $default;
     }
 }
