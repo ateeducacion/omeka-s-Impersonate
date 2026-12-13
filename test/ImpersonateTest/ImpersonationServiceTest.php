@@ -16,6 +16,7 @@ use Laminas\Validator\Csrf;
 use Omeka\Entity\User;
 use Omeka\Mvc\Exception\PermissionDeniedException;
 use Omeka\Settings\Settings;
+use Omeka\Settings\UserSettings;
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
 
@@ -25,6 +26,7 @@ final class ImpersonationServiceTest extends TestCase
     /** @var EntityManagerInterface&MockObject */
     private $entityManager;
     private Settings $settings;
+    private UserSettings $userSettings;
     private SessionManager $sessionManager;
     private InMemoryStorage $storage;
     private ImpersonationService $service;
@@ -57,6 +59,7 @@ final class ImpersonationServiceTest extends TestCase
         });
 
         $this->settings = new Settings();
+        $this->userSettings = new UserSettings();
 
         $this->sessionManager = new class extends SessionManager {
             /** @var bool[] */
@@ -85,7 +88,9 @@ final class ImpersonationServiceTest extends TestCase
             $this->authenticationService,
             $this->entityManager,
             $this->sessionManager,
-            $settings ?? $this->settings
+            $settings ?? $this->settings,
+            null,
+            $this->userSettings
         );
     }
 
@@ -101,7 +106,8 @@ final class ImpersonationServiceTest extends TestCase
             $this->entityManager,
             $this->sessionManager,
             $settings ?? $this->settings,
-            new ImpersonationAuditLogger($logger)
+            new ImpersonationAuditLogger($logger),
+            $this->userSettings
         );
     }
 
@@ -471,6 +477,9 @@ final class ImpersonationServiceTest extends TestCase
         $this->assertFalse($service->isImpersonating(), 'the admin is not the impersonated identity');
 
         $this->storage->write($this->target);
+        $this->assertFalse($service->isImpersonating(), 'no server-side record of the impersonation');
+
+        $this->registerActiveSession($this->admin);
         $this->assertTrue($service->isImpersonating());
 
         $this->storage->clear();
@@ -491,6 +500,7 @@ final class ImpersonationServiceTest extends TestCase
 
         $container->offsetSet(ImpersonationService::SESSION_IMPERSONATED, $this->bound($this->target));
         $this->storage->write($this->target);
+        $this->registerActiveSession($this->admin);
         $this->assertSame($this->target, $service->getImpersonatedUser());
     }
 
@@ -703,7 +713,8 @@ final class ImpersonationServiceTest extends TestCase
             $this->entityManager,
             $this->sessionManager,
             null,
-            new ImpersonationAuditLogger($logger)
+            new ImpersonationAuditLogger($logger),
+            $this->userSettings
         );
 
         $service->startImpersonation($this->target, '192.0.2.1');
@@ -749,6 +760,7 @@ final class ImpersonationServiceTest extends TestCase
         $container = $this->session();
         $container->offsetSet(ImpersonationService::SESSION_ORIGINAL, ['user_id' => $original->getId()]);
         $container->offsetSet(ImpersonationService::SESSION_IMPERSONATED, $this->bound($impersonated));
+        $this->registerActiveSession($original);
         $this->storage->write($impersonated);
         $this->storage->writes = [];
         return $container;
@@ -851,7 +863,8 @@ final class ImpersonationServiceTest extends TestCase
             $this->entityManager,
             $otherManager,
             $this->settings,
-            new ImpersonationAuditLogger($logger)
+            new ImpersonationAuditLogger($logger),
+            $this->userSettings
         );
         $this->storage->writes = [];
 
@@ -865,6 +878,10 @@ final class ImpersonationServiceTest extends TestCase
                 ->offsetExists(ImpersonationService::SESSION_ORIGINAL)
         );
         $this->assertSame('session_mismatch', $logger->records[0]['context']['reason']);
+        $this->assertNotNull(
+            $this->userSettings->get(ImpersonationService::ACTIVE_SESSION_SETTING, null, $this->admin->getId()),
+            'terminating the copy does not revoke the genuine session'
+        );
     }
 
     /**
@@ -908,6 +925,155 @@ final class ImpersonationServiceTest extends TestCase
             $this->runOperation($service, $operation);
             $this->assertTerminated($container, $logger, $reason);
         }
+    }
+
+    // Server-side record: stale copies written back by concurrent requests
+
+    /**
+     * What a request that read the session before a transition and finished
+     * after it leaves behind with Omeka's lock-free database save handler: its
+     * stale copy, stored again under the old session ID.
+     */
+    private function staleCopyService(array $snapshot, string $sessionId, RecordingLogger $logger): ImpersonationService
+    {
+        $manager = new SessionManager();
+        while ($manager->getId() !== $sessionId) {
+            $manager->regenerateId(true);
+        }
+        $manager->getStorage()->exchangeArray($snapshot);
+        $this->storage->write($this->target);
+        $this->storage->writes = [];
+        return new ImpersonationService(
+            $this->authenticationService,
+            $this->entityManager,
+            $manager,
+            $this->settings,
+            new ImpersonationAuditLogger($logger),
+            $this->userSettings
+        );
+    }
+
+    public function testStartRecordsTheSessionServerSideAndEndRevokesIt(): void
+    {
+        $this->service->startImpersonation($this->target, '192.0.2.1');
+        $this->assertSame(
+            hash('sha256', $this->sessionManager->getId()),
+            $this->userSettings->get(ImpersonationService::ACTIVE_SESSION_SETTING, null, $this->admin->getId())
+        );
+
+        $this->service->endImpersonation('192.0.2.1');
+        $this->assertSame([], $this->userSettings->values[$this->admin->getId()]);
+    }
+
+    /** @return array<string, array{string}> */
+    public static function transitionsRacedByAStaleWrite(): array
+    {
+        return ['return to admin' => ['end'], 'forced termination' => ['terminate']];
+    }
+
+    /** @dataProvider transitionsRacedByAStaleWrite */
+    public function testStaleCopyWrittenBackAfterATransitionCannotReachTheAdmin(string $transition): void
+    {
+        $this->service->startImpersonation($this->target, '192.0.2.1');
+        $staleId = $this->sessionManager->getId();
+        $snapshot = $this->sessionManager->getStorage()->getArrayCopy();
+
+        if ($transition === 'end') {
+            $this->service->endImpersonation('192.0.2.1');
+        } else {
+            $this->admin->setIsActive(false);
+            $this->assertTrue($this->service->enforceSessionInvariants('192.0.2.1'));
+            $this->admin->setIsActive(true);
+        }
+
+        $logger = new RecordingLogger();
+        $stale = $this->staleCopyService($snapshot, $staleId, $logger);
+        $this->assertFalse($stale->isImpersonating());
+        $this->assertNull($stale->getOriginalAdmin());
+        try {
+            $stale->endImpersonation('192.0.2.1');
+            $this->fail('A stale copy must never restore the administrator.');
+        } catch (PermissionDeniedException $exception) {
+            $this->assertSame([], $this->storage->writes, 'the administrator is never written');
+        }
+        $this->assertTrue($this->storage->isEmpty(), 'the stale copy is signed out');
+        $this->assertSame('impersonation.terminated', $logger->records[0]['event']);
+        $this->assertSame('session_revoked', $logger->records[0]['context']['reason']);
+    }
+
+    public function testANewerImpersonationSupersedesTheOlderOneWithoutRevokingIt(): void
+    {
+        $older = $this->activeImpersonation($this->admin, $this->target);
+        $newer = hash('sha256', 'session-in-another-browser');
+        $this->userSettings->set(ImpersonationService::ACTIVE_SESSION_SETTING, $newer, $this->admin->getId());
+        $logger = new RecordingLogger();
+        $service = $this->serviceWithAudit($logger);
+
+        $this->assertFalse($service->isImpersonating());
+        $this->assertTrue($service->enforceSessionInvariants('192.0.2.1'));
+
+        $this->assertTerminated($older, $logger, 'session_revoked');
+        $this->assertSame(
+            $newer,
+            $this->userSettings->get(ImpersonationService::ACTIVE_SESSION_SETTING, null, $this->admin->getId()),
+            'the newer impersonation keeps its record'
+        );
+    }
+
+    public function testLoginRevokesTheRecordOfTheDiscardedState(): void
+    {
+        $this->service->startImpersonation($this->target, '192.0.2.1');
+        // Omeka's login rotates the session ID before triggering user.login.
+        $this->sessionManager->regenerateId(true);
+        $this->service->discardImpersonationState();
+
+        $this->assertSame([], $this->userSettings->values[$this->admin->getId()]);
+    }
+
+    public function testWithoutUserSettingsNothingIsTrustedOrStarted(): void
+    {
+        $container = $this->activeImpersonation($this->admin, $this->target);
+        $service = new ImpersonationService(
+            $this->authenticationService,
+            $this->entityManager,
+            $this->sessionManager,
+            $this->settings
+        );
+        $this->assertFalse($service->isImpersonating());
+        $this->assertTrue($service->enforceSessionInvariants('192.0.2.1'));
+        $this->assertFalse($container->offsetExists(ImpersonationService::SESSION_ORIGINAL));
+
+        $this->storage->write($this->admin);
+        $this->expectExceptionMessage('Impersonation could not be started. Please sign in again.');
+        $service->startImpersonation($this->target, '192.0.2.1');
+    }
+
+    public function testStartFailsClosedWhenTheRecordCannotBeWritten(): void
+    {
+        $this->userSettings->failWrites = true;
+        try {
+            $this->service->startImpersonation($this->target, '192.0.2.1');
+            $this->fail('The start must fail.');
+        } catch (\RuntimeException $exception) {
+            $this->assertSame('Impersonation could not be started. Please sign in again.', $exception->getMessage());
+        }
+        $this->assertTrue($this->storage->isEmpty());
+        $this->assertNotContains($this->target, $this->storage->writes, 'the target identity is never written');
+    }
+
+    public function testEndDestroysTheSessionWhenTheRecordCannotBeRevoked(): void
+    {
+        $this->activeImpersonation($this->admin, $this->target);
+        $this->userSettings->failWrites = true;
+
+        try {
+            $this->service->endImpersonation('192.0.2.1');
+            $this->fail('The end must fail.');
+        } catch (\RuntimeException $exception) {
+            $this->assertSame('The session could not be invalidated and was destroyed.', $exception->getMessage());
+        }
+        $this->assertSame([], $this->storage->writes, 'the administrator is never written');
+        $this->assertSame(1, $this->sessionManager->destroyed);
     }
 
     // Failure injection: cleanup always wins over auditing
@@ -1083,6 +1249,16 @@ final class ImpersonationServiceTest extends TestCase
         $this->assertSame($this->target, $this->storage->read());
         $this->assertSame('impersonation.nested_attempt', $logger->records[0]['event']);
         $this->assertArrayNotHasKey('original_role', $logger->records[0]['context']);
+    }
+
+    /** The server-side record startImpersonation() keeps for the current session. */
+    private function registerActiveSession(User $original): void
+    {
+        $this->userSettings->set(
+            ImpersonationService::ACTIVE_SESSION_SETTING,
+            hash('sha256', $this->sessionManager->getId()),
+            $original->getId()
+        );
     }
 
     /** Impersonated state bound to the current session, as startImpersonation() writes it. */

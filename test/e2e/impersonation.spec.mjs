@@ -9,9 +9,26 @@ const dbContainer = process.env.E2E_DB_CONTAINER || 'impersonate-integration-mar
 const sql = (query) => execFileSync('docker', [
   'exec', dbContainer, 'mariadb', '-uomeka', '-pomeka', 'omeka', '-e', query,
 ]);
-// Both locales are accepted, so the suite also runs on an English instance.
-const SWITCH_LABEL = /^(Impersonate this user|Suplantar a este usuario)$/;
-const BANNER_TEXT = /(You are impersonating|Estás suplantando a):\s*editor\b/;
+// The module's own strings, per locale. The disposable environment runs in
+// Spanish (OMEKA_LOCALE=es), so these prove that the module's translation
+// catalog is loaded; set E2E_LOCALE=en for an English instance.
+const STRINGS = {
+  es: {
+    switchLabel: 'Suplantar a este usuario',
+    impersonating: 'Estás suplantando a',
+    returnToAdmin: 'Volver al administrador',
+  },
+  en: {
+    switchLabel: 'Impersonate this user',
+    impersonating: 'You are impersonating',
+    returnToAdmin: 'Return to admin',
+  },
+};
+const locale = process.env.E2E_LOCALE || 'es';
+const text = STRINGS[locale];
+if (!text) {
+  throw new Error(`Unsupported E2E_LOCALE "${locale}"`);
+}
 
 let pageErrors;
 
@@ -33,7 +50,7 @@ const row = (page, email) => page.locator('table tbody tr')
   .filter({ has: page.locator('a', { hasText: new RegExp(`^${email.replace('.', '\\.')}`) }) });
 const switchButtons = (page) => page.locator('button.impersonate-switch-button');
 
-test('switch controls are server-rendered, translated and accessible', async ({ page }) => {
+test(`switch controls are server-rendered, accessible and in ${locale}`, async ({ page }) => {
   await page.goto('/admin/user');
   await expect(switchButtons(page)).toHaveCount(5);
   await expect(page.locator('.impersonate-switch-link, .impersonate-post-form')).toHaveCount(0);
@@ -43,9 +60,8 @@ test('switch controls are server-rendered, translated and accessible', async ({ 
   }
 
   const button = row(page, 'editor@example.com').locator('button.impersonate-switch-button');
-  const label = await button.getAttribute('aria-label');
-  expect(label).toMatch(SWITCH_LABEL);
-  await expect(button).toHaveAttribute('title', label);
+  await expect(button).toHaveAttribute('aria-label', text.switchLabel);
+  await expect(button).toHaveAttribute('title', text.switchLabel);
 });
 
 test('keyboard start, banners on admin and public pages, return to admin', async ({ page }) => {
@@ -55,7 +71,9 @@ test('keyboard start, banners on admin and public pages, return to admin', async
 
   const banner = page.locator('.impersonate-banner');
   await expect(banner).toBeVisible();
-  await expect(banner).toHaveText(BANNER_TEXT);
+  await expect(banner.locator('strong')).toHaveText(`${text.impersonating}:`);
+  await expect(banner).toContainText(/:\s*editor\b/);
+  await expect(banner.locator('.impersonate-banner__form button')).toHaveText(text.returnToAdmin);
   await page.goto('/admin/user');
   await expect(switchButtons(page)).toHaveCount(0);
 

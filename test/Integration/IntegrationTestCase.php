@@ -81,6 +81,8 @@ abstract class IntegrationTestCase extends TestCase
                 $this->connection()->update('setting', ['value' => $value], ['id' => $id]);
             }
         }
+        // Server-side records of impersonations the test left open.
+        $this->connection()->delete('user_setting', ['id' => 'impersonate_active_session']);
         $this->entityManager()->clear();
     }
 

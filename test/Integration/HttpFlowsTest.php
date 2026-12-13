@@ -456,6 +456,76 @@ final class HttpFlowsTest extends IntegrationTestCase
         }
     }
 
+    /**
+     * Completes a request that read the session before a transition and ends
+     * after it. Omeka's Db save handler has no locking and write() is an
+     * upsert, so the stale copy recreates the row the transition deleted: this
+     * is the call PHP makes at the end of that in-flight request.
+     */
+    private function finishInFlightRequest(string $sessionId, string $staleCopy): void
+    {
+        $handler = new \Omeka\Session\SaveHandler\Db($this->connection());
+        $handler->open('', self::cookieName());
+        $handler->write($sessionId, $staleCopy);
+        $this->sessionIds[$sessionId] = true;
+    }
+
+    /** @return array<string, array{string}> */
+    public static function transitionsRacedByAnInFlightRequest(): array
+    {
+        return ['return to admin' => ['end'], 'forced termination' => ['terminate']];
+    }
+
+    /**
+     * Without the module's server-side record, the recreated session showed
+     * the banner again and its "Return to admin" restored the administrator
+     * a second time from an obsolete session ID.
+     *
+     * @dataProvider transitionsRacedByAnInFlightRequest
+     */
+    public function testInFlightRequestCannotReviveAnImpersonationAfterATransition(string $transition): void
+    {
+        $jar = $this->login('admin@example.com');
+        $this->startImpersonating($jar, 'editor@example.com');
+        $obsolete = $this->sessionCookie($jar);
+        $endToken = (string) $this->endToken($this->request($jar, 'GET', '/admin'));
+        $staleCopy = $this->connection()->fetchOne('SELECT data FROM session WHERE id = ?', [$obsolete]);
+        $this->assertIsString($staleCopy);
+
+        if ($transition === 'end') {
+            $end = $this->request($jar, 'POST', '/impersonate/end', ['csrf' => $endToken]);
+            $this->assertSame('/admin/user', $end['location']);
+        } else {
+            $this->updateUser('admin@example.com', ['is_active' => 0]);
+            $this->assertSignedOut($jar);
+            $this->updateUser('admin@example.com', ['is_active' => 1]);
+        }
+        $this->finishInFlightRequest($obsolete, $staleCopy);
+        $this->assertSame(
+            $staleCopy,
+            $this->connection()->fetchOne('SELECT data FROM session WHERE id = ?', [$obsolete]),
+            'precondition: the obsolete session row is back'
+        );
+
+        $this->assertReplayIsSignedOut($obsolete);
+        $end = $this->send(
+            [CURLOPT_COOKIE => self::cookieName() . '=' . $obsolete],
+            'POST',
+            '/impersonate/end',
+            ['csrf' => $endToken]
+        );
+        $this->assertNotSame('/admin/user', $end['location'], 'no way back to the administrator');
+        $this->assertEvent('impersonation.terminated', ['reason' => 'session_revoked']);
+        $this->assertNull(
+            self::services()->get('Omeka\\Settings\\User')->get(
+                'impersonate_active_session',
+                null,
+                $this->user('admin@example.com')->getId()
+            ),
+            'no record is left behind'
+        );
+    }
+
     public function testKeyAuthenticatedApiRequestsLeaveTheImpersonationAlone(): void
     {
         $jar = $this->login('admin@example.com');

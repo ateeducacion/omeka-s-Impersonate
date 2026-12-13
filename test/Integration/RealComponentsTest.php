@@ -84,7 +84,8 @@ final class RealComponentsTest extends IntegrationTestCase
             $this->entityManager(),
             $this->manager,
             self::services()->get('Omeka\Settings'),
-            new ImpersonationAuditLogger($this->omekaLogger())
+            new ImpersonationAuditLogger($this->omekaLogger()),
+            self::services()->get('Omeka\Settings\User')
         );
     }
 

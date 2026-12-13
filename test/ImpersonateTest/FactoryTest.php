@@ -14,6 +14,7 @@ use Laminas\ServiceManager\ServiceManager;
 use Laminas\Session\Container;
 use Laminas\Session\SessionManager;
 use Omeka\Settings\Settings;
+use Omeka\Settings\UserSettings;
 use PHPUnit\Framework\TestCase;
 
 class FactoryTest extends TestCase
@@ -27,6 +28,7 @@ class FactoryTest extends TestCase
                 'Omeka\AuthenticationService' => new AuthenticationService(null, new InMemoryStorage()),
                 'Omeka\EntityManager' => $this->createMock(EntityManagerInterface::class),
                 'Omeka\Settings' => new Settings(),
+                'Omeka\Settings\User' => new UserSettings(),
                 // Never consulted: Omeka does not register a session manager service.
                 SessionManager::class => new SessionManager(),
             ]]);
@@ -53,22 +55,35 @@ class FactoryTest extends TestCase
                 'Omeka\AuthenticationService' => new AuthenticationService(null, new InMemoryStorage()),
                 'Omeka\EntityManager' => $this->createMock(EntityManagerInterface::class),
                 'Omeka\Settings' => new Settings(),
+                'Omeka\Settings\User' => new UserSettings(),
                 SessionManager::class => new SessionManager(),
             ],
             'factories' => [
                 'Omeka\PsrLogger' => function () {
-                    throw new \RuntimeException('log path not writable');
+                    throw new \RuntimeException('Cannot open mysql://omeka:s3cr3t@db/omeka for /var/secret/app.log');
                 },
             ],
         ]);
 
-        $errorLog = ini_set('error_log', '/dev/null');
+        $logFile = tempnam(sys_get_temp_dir(), 'impersonate-error-log');
+        $errorLog = ini_set('error_log', $logFile);
         try {
             $service = (new ImpersonationServiceFactory())($services, ImpersonationService::class);
+            $logged = (string) file_get_contents($logFile);
         } finally {
             ini_set('error_log', (string) $errorLog);
+            unlink($logFile);
         }
         $this->assertInstanceOf(ImpersonationService::class, $service);
         $this->assertFalse($service->currentUserCanManage());
+
+        foreach (['s3cr3t', 'mysql://', '/var/secret'] as $secret) {
+            $this->assertStringNotContainsString($secret, $logged, 'the exception message is never logged');
+        }
+        $this->assertStringContainsString(
+            'Impersonate: the audit logger Omeka\PsrLogger could not be created ('
+            . \Laminas\ServiceManager\Exception\ServiceNotCreatedException::class . ')',
+            $logged
+        );
     }
 }
