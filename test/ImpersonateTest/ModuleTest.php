@@ -56,6 +56,35 @@ final class ModuleTest extends TestCase
         return $event;
     }
 
+    /** Doctrine's entity manager: event listeners and the scheduled entity updates of a flush. */
+    private function doctrine(array $updates = [])
+    {
+        return new class ($updates) {
+            public array $listeners = [];
+            private array $updates;
+            public function __construct(array $updates)
+            {
+                $this->updates = $updates;
+            }
+            public function getEventManager()
+            {
+                return $this;
+            }
+            public function addEventListener($event, $listener): void
+            {
+                $this->listeners[] = [$event, $listener];
+            }
+            public function getUnitOfWork()
+            {
+                return $this;
+            }
+            public function getScheduledEntityUpdates(): array
+            {
+                return $this->updates;
+            }
+        };
+    }
+
     private function application(ServiceManager $services, MvcEvent $event): ServiceManager
     {
         $services->setService('Application', new class ($event) {
@@ -91,6 +120,7 @@ final class ModuleTest extends TestCase
         $services = new ServiceManager(['services' => [
             'Omeka\Acl' => $acl,
             'Omeka\Settings' => $settings,
+            'Omeka\EntityManager' => $this->doctrine(),
         ]]);
         $event = $this->mvcEvent($services);
 
@@ -98,6 +128,11 @@ final class ModuleTest extends TestCase
         $module->onBootstrap($event);
 
         $this->assertSame($services, $module->getServiceLocator());
+        $this->assertSame(
+            [['onFlush', $module]],
+            $services->get('Omeka\EntityManager')->listeners,
+            'deactivating the module is detected when Omeka flushes its entity'
+        );
         $this->assertSame(
             [[MvcEvent::EVENT_DISPATCH, [$module, 'revalidateImpersonation'], 2000]],
             $event->application->calls,
@@ -158,6 +193,7 @@ final class ModuleTest extends TestCase
         $services = new ServiceManager(['services' => [
             'Omeka\Acl' => $acl,
             'Omeka\Settings' => $settings,
+            'Omeka\EntityManager' => $this->doctrine(),
         ]]);
 
         (new Module())->onBootstrap($this->mvcEvent($services));
@@ -199,6 +235,7 @@ final class ModuleTest extends TestCase
         $services = new ServiceManager(['services' => [
             'Omeka\Acl' => $acl,
             'Omeka\Settings' => $settings,
+            'Omeka\EntityManager' => $this->doctrine(),
         ]]);
         (new Module())->onBootstrap($this->mvcEvent($services));
 
@@ -213,7 +250,7 @@ final class ModuleTest extends TestCase
         $module = new Module();
         $events = $this->createMock(SharedEventManagerInterface::class);
         $calls = [];
-        $events->expects($this->exactly(3))->method('attach')
+        $events->expects($this->exactly(4))->method('attach')
             ->willReturnCallback(function (...$args) use (&$calls) {
                 $calls[] = array_slice($args, 0, 3);
             });
@@ -222,6 +259,7 @@ final class ModuleTest extends TestCase
             ['*', 'view.layout', [$module, 'injectImpersonationBanner']],
             ['Omeka\\Controller\\Admin\\User', 'view.browse.actions', [$module, 'renderSwitchAction']],
             ['Omeka\\Controller\\LoginController', 'user.login', [$module, 'discardImpersonationOnLogin']],
+            ['Omeka\\Controller\\LoginController', 'user.logout', [$module, 'revokeImpersonationOnLogout']],
         ], $calls);
     }
 
@@ -295,11 +333,71 @@ final class ModuleTest extends TestCase
         $this->assertIsArray($module->getConfig());
     }
 
-    public function testUninstallIsPublicAndHasNothingToRollBack(): void
+    public function testUninstallRevokesEveryImpersonationGrant(): void
     {
+        $connection = new \Doctrine\DBAL\Connection();
+        (new Module())->uninstall(new ServiceManager(['services' => ['Omeka\Connection' => $connection]]));
+
+        $this->assertSame(
+            [['DELETE FROM user_setting WHERE id = ?', ['impersonate_active_session']]],
+            $connection->statements,
+            'only the module\'s own setting'
+        );
+    }
+
+    /** @return array<string, array{array<object>, bool}> */
+    public static function flushedModules(): array
+    {
+        return [
+            'this module deactivated' => [[new \Omeka\Entity\Module('Impersonate', false)], true],
+            'this module still active (e.g. upgraded)' => [[new \Omeka\Entity\Module('Impersonate', true)], false],
+            'another module deactivated' => [[new \Omeka\Entity\Module('Mapping', false)], false],
+            'other entities' => [[new User()], false],
+        ];
+    }
+
+    /** @dataProvider flushedModules */
+    public function testDeactivationRevokesEveryImpersonationGrant(array $updates, bool $revoked): void
+    {
+        $connection = new \Doctrine\DBAL\Connection();
         $module = new Module();
-        $module->uninstall(new ServiceManager());
-        $this->addToAssertionCount(1);
+        $module->setServiceLocator(new ServiceManager(['services' => [
+            'Omeka\Connection' => $connection,
+            'Omeka\EntityManager' => $this->doctrine($updates),
+        ]]));
+
+        $module->onFlush();
+
+        $this->assertSame(
+            $revoked ? [['DELETE FROM user_setting WHERE id = ?', ['impersonate_active_session']]] : [],
+            $connection->statements
+        );
+    }
+
+    public function testLogoutRevokesTheImpersonationGrantOfTheSession(): void
+    {
+        $impersonation = $this->createMock(ImpersonationService::class);
+        $impersonation->expects($this->once())->method('revokeOnLogout')->with('192.0.2.7');
+        $request = new Request();
+        $request->server = ['REMOTE_ADDR' => '192.0.2.7'];
+        $module = new Module();
+        $module->setServiceLocator(new ServiceManager(['services' => [
+            ImpersonationService::class => $impersonation,
+            'Omeka\Settings' => new Settings(),
+            'Application' => new class ($request) {
+                private $request;
+                public function __construct($request)
+                {
+                    $this->request = $request;
+                }
+                public function getRequest()
+                {
+                    return $this->request;
+                }
+            },
+        ]]));
+
+        $module->revokeImpersonationOnLogout();
     }
 
     public function testLayoutNeverInjectsClientSideSwitchControls(): void

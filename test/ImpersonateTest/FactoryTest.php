@@ -14,7 +14,6 @@ use Laminas\ServiceManager\ServiceManager;
 use Laminas\Session\Container;
 use Laminas\Session\SessionManager;
 use Omeka\Settings\Settings;
-use Omeka\Settings\UserSettings;
 use PHPUnit\Framework\TestCase;
 
 class FactoryTest extends TestCase
@@ -28,7 +27,7 @@ class FactoryTest extends TestCase
                 'Omeka\AuthenticationService' => new AuthenticationService(null, new InMemoryStorage()),
                 'Omeka\EntityManager' => $this->createMock(EntityManagerInterface::class),
                 'Omeka\Settings' => new Settings(),
-                'Omeka\Settings\User' => new UserSettings(),
+                'Omeka\Connection' => new \Doctrine\DBAL\Connection(),
                 // Never consulted: Omeka does not register a session manager service.
                 SessionManager::class => new SessionManager(),
             ]]);
@@ -55,7 +54,7 @@ class FactoryTest extends TestCase
                 'Omeka\AuthenticationService' => new AuthenticationService(null, new InMemoryStorage()),
                 'Omeka\EntityManager' => $this->createMock(EntityManagerInterface::class),
                 'Omeka\Settings' => new Settings(),
-                'Omeka\Settings\User' => new UserSettings(),
+                'Omeka\Connection' => new \Doctrine\DBAL\Connection(),
                 SessionManager::class => new SessionManager(),
             ],
             'factories' => [

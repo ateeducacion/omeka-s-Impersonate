@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace ImpersonateTest\Integration;
 
 use Impersonate\Log\ImpersonationAuditLogger;
+use Impersonate\Service\ActiveImpersonationGrants;
 use Impersonate\Service\ImpersonationService;
 use Laminas\Authentication\AuthenticationService;
 use Laminas\Authentication\Storage\Session as SessionStorage;
@@ -85,7 +86,7 @@ final class RealComponentsTest extends IntegrationTestCase
             $this->manager,
             self::services()->get('Omeka\Settings'),
             new ImpersonationAuditLogger($this->omekaLogger()),
-            self::services()->get('Omeka\Settings\User')
+            new ActiveImpersonationGrants($this->connection())
         );
     }
 
@@ -227,6 +228,27 @@ final class RealComponentsTest extends IntegrationTestCase
         $this->assertInstanceOf(\RuntimeException::class, $exception);
         $this->assertNull($this->auth()->getIdentity(), 'signed out, never the admin');
         $this->assertFalse($this->service()->isImpersonating());
+    }
+
+    /** The grant's stored form is Omeka's own JSON serialization of user settings. */
+    public function testGrantsMatchOmekasUserSettingSerialization(): void
+    {
+        $adminId = $this->user('admin@example.com')->getId();
+        $binding = hash('sha256', 'session');
+        $grants = new ActiveImpersonationGrants($this->connection());
+
+        $grants->grant($adminId, $binding);
+        $userSettings = self::services()->build('Omeka\Settings\User');
+        $this->assertSame($binding, $userSettings->get(ActiveImpersonationGrants::SETTING_ID, null, $adminId));
+
+        $userSettings->set(ActiveImpersonationGrants::SETTING_ID, strtoupper($binding), $adminId);
+        $this->assertFalse($grants->isCurrent($adminId, $binding), 'compared exactly, not case-insensitively');
+        $userSettings = self::services()->build('Omeka\Settings\User');
+        $userSettings->set(ActiveImpersonationGrants::SETTING_ID, $binding, $adminId);
+        $this->assertTrue($grants->isCurrent($adminId, $binding));
+        $this->assertTrue($grants->consume($adminId, $binding));
+        $this->assertFalse($grants->consume($adminId, $binding), 'single use');
+        $this->assertFalse($grants->isCurrent($adminId, $binding));
     }
 
     public function testCsrfTokensUseTheRealValidatorAndExpireOrRotate(): void

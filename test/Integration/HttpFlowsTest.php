@@ -86,6 +86,13 @@ final class HttpFlowsTest extends IntegrationTestCase
     /** @return array{status: int, location: string, body: string} */
     private function send(array $options, string $method, string $path, array $post = []): array
     {
+        $handle = $this->handle($options, $method, $path, $post);
+        return $this->response($handle, (string) curl_exec($handle));
+    }
+
+    /** @return \CurlHandle|resource */
+    private function handle(array $options, string $method, string $path, array $post = [])
+    {
         $handle = curl_init(self::baseUrl() . $path);
         curl_setopt_array($handle, $options + [
             CURLOPT_RETURNTRANSFER => true,
@@ -96,7 +103,12 @@ final class HttpFlowsTest extends IntegrationTestCase
         if ($method === 'POST') {
             curl_setopt($handle, CURLOPT_POSTFIELDS, http_build_query($post));
         }
-        $raw = (string) curl_exec($handle);
+        return $handle;
+    }
+
+    /** @return array{status: int, location: string, body: string} */
+    private function response($handle, string $raw): array
+    {
         $headerSize = curl_getinfo($handle, CURLINFO_HEADER_SIZE);
         $status = curl_getinfo($handle, CURLINFO_RESPONSE_CODE);
         curl_close($handle);
@@ -516,14 +528,336 @@ final class HttpFlowsTest extends IntegrationTestCase
         );
         $this->assertNotSame('/admin/user', $end['location'], 'no way back to the administrator');
         $this->assertEvent('impersonation.terminated', ['reason' => 'session_revoked']);
-        $this->assertNull(
-            self::services()->get('Omeka\\Settings\\User')->get(
-                'impersonate_active_session',
-                null,
-                $this->user('admin@example.com')->getId()
-            ),
-            'no record is left behind'
+        $this->assertNull($this->grant('admin@example.com'), 'no record is left behind');
+    }
+
+    /** The administrator's stored grant, read from the table, never from Omeka's settings cache. */
+    private function grant(string $email): ?string
+    {
+        $value = $this->connection()->fetchOne(
+            'SELECT value FROM user_setting WHERE id = ? AND user_id = ?',
+            ['impersonate_active_session', $this->user($email)->getId()]
         );
+        return $value === false ? null : json_decode($value, true);
+    }
+
+    /**
+     * Controlled concurrency: while this test holds the lock on the
+     * administrator's grant row, the requests run concurrently until each of
+     * them is blocked on that row in MariaDB; then $whileBlocked runs and the
+     * lock is released. Whatever the requests checked before, they all
+     * reach their write together.
+     *
+     * @param array<int, array{array, string, string, array}> $requests send() arguments
+     * @return array<int, array{status: int, location: string, body: string}>
+     */
+    private function raceOnTheGrant(
+        string $email,
+        string $statement,
+        array $requests,
+        ?callable $whileBlocked = null
+    ): array {
+        $connection = $this->connection();
+        $connection->beginTransaction();
+        $multi = curl_multi_init();
+        $handles = [];
+        try {
+            $connection->fetchOne(
+                'SELECT value FROM user_setting WHERE id = ? AND user_id = ? FOR UPDATE',
+                ['impersonate_active_session', $this->user($email)->getId()]
+            );
+            foreach ($requests as $key => $arguments) {
+                $handles[$key] = $this->handle(...$arguments);
+                curl_multi_add_handle($multi, $handles[$key]);
+            }
+            $deadline = microtime(true) + 30;
+            do {
+                curl_multi_exec($multi, $running);
+                curl_multi_select($multi, 0.05);
+                $blocked = (int) $connection->fetchOne(
+                    'SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE INFO LIKE ?',
+                    [$statement . '%']
+                );
+            } while ($blocked < count($requests) && $running && microtime(true) < $deadline);
+            $this->assertSame(count($requests), $blocked, 'every request is blocked on the grant row');
+            if ($whileBlocked) {
+                $whileBlocked();
+            }
+        } finally {
+            $connection->commit();
+        }
+        do {
+            curl_multi_exec($multi, $running);
+            curl_multi_select($multi, 0.05);
+        } while ($running);
+        $responses = [];
+        foreach ($handles as $key => $handle) {
+            $responses[$key] = $this->response($handle, (string) curl_multi_getcontent($handle));
+            curl_multi_remove_handle($multi, $handle);
+        }
+        curl_multi_close($multi);
+        return $responses;
+    }
+
+    private function endRequest(string $sessionId, string $endToken): array
+    {
+        $cookie = [CURLOPT_COOKIE => self::cookieName() . '=' . $sessionId];
+        return [$cookie, 'POST', '/impersonate/end', ['csrf' => $endToken]];
+    }
+
+    /**
+     * Two returns sent at once on the same session: at most one restores the
+     * administrator. Omeka's own handler also refuses the second rotation of
+     * the same session ID (its destroy() reports the row already deleted), so
+     * the losing request may end with an error rather than a redirect.
+     */
+    public function testConcurrentReturnsNeverBothRestoreTheAdministrator(): void
+    {
+        $jar = $this->login('admin@example.com');
+        $this->startImpersonating($jar, 'editor@example.com');
+        $session = $this->sessionCookie($jar);
+        $endToken = (string) $this->endToken($this->request($jar, 'GET', '/admin'));
+
+        $responses = $this->raceOnTheGrant('admin@example.com', 'DELETE FROM user_setting', [
+            $this->endRequest($session, $endToken),
+            $this->endRequest($session, $endToken),
+        ]);
+
+        $restored = array_filter($responses, function (array $response): bool {
+            return $response['location'] === '/admin/user';
+        });
+        $this->assertLessThanOrEqual(1, count($restored), 'never two restorations');
+        foreach (array_diff_key($responses, $restored) as $response) {
+            $this->assertContains($response['status'], [403, 500], 'the other request is refused');
+        }
+        $ends = array_filter($this->auditEventsSince(self::logPath(), $this->logOffset), function (array $record) {
+            return $record['event'] === 'impersonation.end';
+        });
+        $this->assertCount(count($restored), $ends);
+        $this->assertNull($this->grant('admin@example.com'));
+    }
+
+    /**
+     * The grant is single-use. This return checks it, and while it waits to
+     * consume it another request does: as a return that already completed
+     * would, its session copy written back by an in-flight request. Without
+     * the atomic consumption, this second return restored the administrator
+     * again.
+     */
+    public function testAReturnWhoseGrantWasConsumedMeanwhileNeverRestoresTheAdministrator(): void
+    {
+        $jar = $this->login('admin@example.com');
+        $this->startImpersonating($jar, 'editor@example.com');
+        $session = $this->sessionCookie($jar);
+        $endToken = (string) $this->endToken($this->request($jar, 'GET', '/admin'));
+
+        $responses = $this->raceOnTheGrant(
+            'admin@example.com',
+            'DELETE FROM user_setting',
+            [$this->endRequest($session, $endToken)],
+            function (): void {
+                $this->connection()->delete('user_setting', [
+                    'id' => 'impersonate_active_session',
+                    'user_id' => $this->user('admin@example.com')->getId(),
+                ]);
+            }
+        );
+
+        $this->assertSame(403, $responses[0]['status'], 'refused, not restored');
+        $this->assertNotSame('/admin/user', $responses[0]['location']);
+        $this->assertEvent('impersonation.terminated', ['reason' => 'session_revoked']);
+        $this->assertReplayIsSignedOut($session);
+    }
+
+    public function testARevocationRacingANewerImpersonationNeverRemovesItsGrant(): void
+    {
+        $older = $this->login('admin@example.com');
+        $this->startImpersonating($older, 'editor@example.com');
+        $olderSession = $this->sessionCookie($older);
+        $endToken = (string) $this->endToken($this->request($older, 'GET', '/admin'));
+        $newer = $this->login('admin@example.com');
+        $this->startImpersonating($newer, 'researcher@example.com');
+        $newerSession = $this->sessionCookie($newer);
+        $this->assertSame(hash('sha256', $newerSession), $this->grant('admin@example.com'));
+
+        // The older session's return checked its grant just before the newer
+        // impersonation replaced it, and reaches its delete just after.
+        $this->connection()->update(
+            'user_setting',
+            ['value' => json_encode(hash('sha256', $olderSession))],
+            ['id' => 'impersonate_active_session', 'user_id' => $this->user('admin@example.com')->getId()]
+        );
+        $responses = $this->raceOnTheGrant(
+            'admin@example.com',
+            'DELETE FROM user_setting',
+            [$this->endRequest($olderSession, $endToken)],
+            function () use ($newerSession): void {
+                $this->connection()->update(
+                    'user_setting',
+                    ['value' => json_encode(hash('sha256', $newerSession))],
+                    ['id' => 'impersonate_active_session', 'user_id' => $this->user('admin@example.com')->getId()]
+                );
+            }
+        );
+
+        $this->assertSame(403, $responses[0]['status'], 'the superseded session cannot return');
+        $this->assertEvent('impersonation.terminated', ['reason' => 'session_revoked']);
+        $this->assertSame(hash('sha256', $newerSession), $this->grant('admin@example.com'), 'the newer grant survives');
+        $this->assertReplayIsSignedIn($newerSession, true);
+    }
+
+    public function testLogoutRevokesTheGrantSoARevivedSessionCannotReturn(): void
+    {
+        $jar = $this->login('admin@example.com');
+        $this->startImpersonating($jar, 'editor@example.com');
+        $session = $this->sessionCookie($jar);
+        $endToken = (string) $this->endToken($this->request($jar, 'GET', '/admin'));
+        $staleCopy = $this->connection()->fetchOne('SELECT data FROM session WHERE id = ?', [$session]);
+
+        $logout = $this->request($jar, 'GET', '/logout');
+        $this->assertSame(302, $logout['status']);
+        $this->assertSame('/login', $logout['location']);
+        $this->assertSignedOut($jar);
+
+        $this->finishInFlightRequest($session, $staleCopy);
+        $end = $this->send(
+            [CURLOPT_COOKIE => self::cookieName() . '=' . $session],
+            'POST',
+            '/impersonate/end',
+            ['csrf' => $endToken]
+        );
+        $this->assertNotSame('/admin/user', $end['location'], 'no way back to the administrator');
+        $this->assertReplayIsSignedOut($session);
+        $this->assertNull($this->grant('admin@example.com'));
+        $this->assertEvent('impersonation.terminated', ['operation' => 'logout', 'outcome' => 'terminated']);
+        $this->assertEvent('impersonation.terminated', ['reason' => 'session_revoked']);
+    }
+
+    public function testOrdinaryLogoutIsUnaffected(): void
+    {
+        $other = $this->login('admin@example.com');
+        $this->startImpersonating($other, 'editor@example.com');
+        $grant = $this->grant('admin@example.com');
+
+        $jar = $this->login('admin@example.com');
+        $logout = $this->request($jar, 'GET', '/logout');
+        $this->assertSame('/login', $logout['location']);
+        $this->assertSignedOut($jar);
+        $this->assertSame($grant, $this->grant('admin@example.com'), 'another session\'s impersonation is not revoked');
+        $this->assertReplayIsSignedIn($this->sessionCookie($other), true);
+    }
+
+    /** Posts one of the forms on Admin > Modules for this module. */
+    private function changeModuleState(string $jar, string $action): void
+    {
+        $page = $this->request($jar, 'GET', '/admin/module');
+        $this->assertSame(1, preg_match(
+            '#<form method="POST" action="(/admin/module/' . $action . '\?id=Impersonate)">'
+            . '<input type="hidden" name="csrf" value="([^"]+)">#',
+            $page['body'],
+            $form
+        ), "the $action form");
+        $result = $this->request($jar, 'POST', $form[1], ['csrf' => $form[2], 'id' => '']);
+        $this->assertSame(302, $result['status']);
+        $this->assertSame(
+            $action === 'deactivate' ? 0 : 1,
+            (int) $this->connection()->fetchOne('SELECT is_active FROM module WHERE id = ?', ['Impersonate'])
+        );
+    }
+
+    public function testDeactivatingAndReactivatingTheModuleRevokesEveryImpersonation(): void
+    {
+        $impersonating = $this->login('admin@example.com');
+        $this->startImpersonating($impersonating, 'editor@example.com');
+        $session = $this->sessionCookie($impersonating);
+        $endToken = (string) $this->endToken($this->request($impersonating, 'GET', '/admin'));
+        $this->assertNotNull($this->grant('admin@example.com'));
+        $unrelated = ['id' => 'locale', 'user_id' => $this->user('admin@example.com')->getId()];
+        $this->connection()->insert('user_setting', $unrelated + ['value' => json_encode('es')]);
+
+        try {
+            $manager = $this->login('admin@example.com');
+            $this->changeModuleState($manager, 'deactivate');
+            $this->assertNull($this->grant('admin@example.com'), 'revoked on deactivation');
+            $this->assertSame(
+                '"es"',
+                $this->connection()->fetchOne(
+                    'SELECT value FROM user_setting WHERE id = ? AND user_id = ?',
+                    array_values($unrelated)
+                ),
+                'only the module\'s own settings'
+            );
+            $this->changeModuleState($manager, 'activate');
+        } finally {
+            $this->connection()->update('module', ['is_active' => 1], ['id' => 'Impersonate']);
+            $this->connection()->delete('user_setting', $unrelated);
+        }
+
+        $end = $this->send(
+            [CURLOPT_COOKIE => self::cookieName() . '=' . $session],
+            'POST',
+            '/impersonate/end',
+            ['csrf' => $endToken]
+        );
+        $this->assertNotSame('/admin/user', $end['location'], 'the reactivated module does not revive it');
+        $this->assertEvent('impersonation.terminated', ['reason' => 'session_revoked']);
+    }
+
+    /**
+     * Omeka's user form keeps only the settings it defines, and users can
+     * edit no other account: nobody can plant or read a grant through them.
+     */
+    public function testGrantsCannotBeWrittenOrReadThroughUserFormsOrTheApi(): void
+    {
+        $admin = $this->login('admin@example.com');
+        $this->startImpersonating($admin, 'researcher@example.com');
+        $grant = $this->grant('admin@example.com');
+        $editorId = $this->user('editor@example.com')->getId();
+        $adminId = $this->user('admin@example.com')->getId();
+        $locale = ['id' => 'locale', 'user_id' => $editorId];
+        $previousLocale = $this->connection()->fetchOne(
+            'SELECT value FROM user_setting WHERE id = ? AND user_id = ?',
+            array_values($locale)
+        );
+
+        $editor = $this->login('editor@example.com');
+        $form = $this->request($editor, 'GET', "/admin/user/$editorId/edit")['body'];
+        $this->assertSame(1, preg_match('/name="csrf" value="([^"]+)"/', $form, $csrf));
+        $forged = hash('sha256', 'forged');
+        try {
+            $saved = $this->request($editor, 'POST', "/admin/user/$editorId/edit", [
+                'user-information' => ['o:email' => 'editor@example.com', 'o:name' => 'editor'],
+                'user-settings' => ['locale' => 'es', 'impersonate_active_session' => $forged],
+                'csrf' => $csrf[1],
+            ]);
+            $this->assertSame(302, $saved['status'], 'the form was accepted');
+            $this->assertSame(
+                '"es"',
+                $this->connection()->fetchOne(
+                    'SELECT value FROM user_setting WHERE id = ? AND user_id = ?',
+                    array_values($locale)
+                ),
+                'positive control: the form\'s own setting is saved'
+            );
+        } finally {
+            $this->connection()->delete('user_setting', $locale);
+            if ($previousLocale !== false) {
+                $this->connection()->insert('user_setting', $locale + ['value' => $previousLocale]);
+            }
+        }
+        $this->assertNull($this->grant('editor@example.com'), 'the extra field is ignored');
+        $this->assertSame(
+            403,
+            $this->request($editor, 'GET', "/admin/user/$adminId/edit")['status'],
+            'another account cannot be edited'
+        );
+        foreach (["/api-local/users/$adminId", '/api-local/users'] as $path) {
+            $api = $this->request($editor, 'GET', $path);
+            $this->assertSame(200, $api['status']);
+            $this->assertStringNotContainsString('impersonate', $api['body'], $path);
+            $this->assertStringNotContainsString($grant, $api['body'], $path);
+        }
+        $this->assertSame($grant, $this->grant('admin@example.com'));
     }
 
     public function testKeyAuthenticatedApiRequestsLeaveTheImpersonationAlone(): void
