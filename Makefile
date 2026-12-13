@@ -146,6 +146,12 @@ test:
 	@echo "Running unit tests..."
 	"vendor/bin/phpunit" -c test/phpunit.xml
 
+# Integration tests inside the running docker-compose stack (make up). They need
+# Omeka logging enabled; see "Integration tests" in the README.
+test-integration: check-docker
+	docker compose exec -T -w /var/www/html/volume/modules/Impersonate omekas \
+		php vendor/bin/phpunit -c test/phpunit.integration.xml
+
 # Display help with available commands
 help:
 	@echo ""
@@ -166,6 +172,7 @@ help:
 	@echo ""
 	@echo "Testing:"
 	@echo "  test              - Run unit tests with PHPUnit"
+	@echo "  test-integration  - Run integration tests in the docker-compose stack"
 	@echo ""
 	@echo "Packaging:"
 	@echo "  package           - Generate a .zip package of the module with version tag"

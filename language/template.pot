@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PACKAGE VERSION\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-12 22:24+0000\n"
+"POT-Creation-Date: 2026-12-12 23:35+0000\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -17,50 +17,27 @@ msgstr ""
 "Content-Type: text/plain; charset=UTF-8\n"
 "Content-Transfer-Encoding: 8bit\n"
 
-#: Module.php:87
+#: Module.php:150
 msgid "Minimum role that can impersonate"
 msgstr ""
 
-#: Module.php:101
+#: Module.php:164
 msgid "Users with this role or higher can impersonate lower roles."
 msgstr ""
 
-#: Module.php:111
+#: Module.php:174
 msgid "Trusted reverse proxies"
 msgstr ""
 
-#: Module.php:119
+#: Module.php:182
 msgid ""
 "Comma-separated IP addresses or CIDR ranges of reverse proxies whose X-"
 "Forwarded-For header is trusted. Leave empty to always use the direct "
 "connection address."
 msgstr ""
 
-#: Module.php:181
-msgid "switch to"
-msgstr ""
-
-#: view/omeka/admin/user/browse-actions.phtml:33
-#: view/omeka/admin/user/browse-actions.phtml:34
-msgid "View"
-msgstr ""
-
-#: view/omeka/admin/user/browse-actions.phtml:39
-#: view/omeka/admin/user/browse-actions.phtml:40
-msgid "Edit"
-msgstr ""
-
-#: view/omeka/admin/user/browse-actions.phtml:46
-#: view/omeka/admin/user/browse-actions.phtml:47
-msgid "Delete"
-msgstr ""
-
-#: view/omeka/admin/user/browse-actions.phtml:57
+#: view/impersonate/admin/impersonation/switch-action.phtml:7
 msgid "Impersonate this user"
-msgstr ""
-
-#: view/omeka/admin/user/browse-actions.phtml:58
-msgid "Impersonate"
 msgstr ""
 
 #: view/impersonate/admin/impersonation/banner.phtml:12
@@ -86,7 +63,7 @@ msgid "Return to admin"
 msgstr ""
 
 #: src/Controller/ImpersonationController.php:45
-#: src/Controller/ImpersonationController.php:95
+#: src/Controller/ImpersonationController.php:98
 msgid "Invalid CSRF token."
 msgstr ""
 
@@ -98,24 +75,24 @@ msgstr ""
 msgid "The requested user was not found."
 msgstr ""
 
-#: src/Controller/ImpersonationController.php:67
+#: src/Controller/ImpersonationController.php:69
 msgid "You are not allowed to impersonate this user."
 msgstr ""
 
-#: src/Controller/ImpersonationController.php:76
+#: src/Controller/ImpersonationController.php:79
 #, php-format
 msgid "You are now impersonating %s."
 msgstr ""
 
-#: src/Controller/ImpersonationController.php:101
+#: src/Controller/ImpersonationController.php:106
 msgid "No impersonation session is active."
 msgstr ""
 
-#: src/Controller/ImpersonationController.php:110
+#: src/Controller/ImpersonationController.php:116
 msgid "Impersonation ended. You have been restored as administrator."
 msgstr ""
 
-#: src/Controller/ImpersonationController.php:147
+#: src/Controller/ImpersonationController.php:153
 msgid "Method not allowed."
 msgstr ""
 
@@ -141,4 +118,49 @@ msgstr ""
 
 #: src/Permissions/RoleHierarchy.php:83
 msgid "Global Administrator"
+msgstr ""
+
+#: src/Service/ImpersonationService.php:173
+msgid ""
+"An impersonation session is already active. End it before starting a new one."
+msgstr ""
+
+#: src/Service/ImpersonationService.php:180
+msgid "You must be authenticated to impersonate another user."
+msgstr ""
+
+#: src/Service/ImpersonationService.php:186
+msgid "The authenticated user could not be identified."
+msgstr ""
+
+#: src/Service/ImpersonationService.php:192
+msgid "Your account role is not recognized, so impersonation is disabled."
+msgstr ""
+
+#: src/Service/ImpersonationService.php:203
+msgid "You do not have permission to impersonate this user."
+msgstr ""
+
+#: src/Service/ImpersonationService.php:213
+msgid "The session could not be secured, so impersonation was not started."
+msgstr ""
+
+#: src/Service/ImpersonationService.php:234
+msgid "Impersonation could not be started. Please sign in again."
+msgstr ""
+
+#: src/Service/ImpersonationService.php:263
+msgid "Impersonation session not found."
+msgstr ""
+
+#: src/Service/ImpersonationService.php:270
+msgid "The impersonation session is no longer valid. Please sign in again."
+msgstr ""
+
+#: src/Service/ImpersonationService.php:298
+msgid "The administrator session could not be restored. Please sign in again."
+msgstr ""
+
+#: src/Service/ImpersonationService.php:537
+msgid "The session could not be invalidated and was destroyed."
 msgstr ""
