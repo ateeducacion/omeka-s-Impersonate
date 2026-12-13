@@ -70,11 +70,23 @@ Impersonate lets trusted staff sign in as another user to reproduce issues or pr
   stale copy back and recreates the old session. To keep such a copy from
   being used to return to the administrator, the fingerprint is also stored in
   the original administrator's user settings (`impersonate_active_session`, in
-  Omeka's existing `user_setting` table; no migration). Every request and every
-  return requires that record; ending, terminating or a new login revokes it.
+  Omeka's existing `user_setting` table; no migration). Every request requires
+  that record, and it is a single-use grant: returning to the administrator
+  first deletes it with one conditional SQL statement (matching the
+  administrator, the setting and the stored fingerprint), and only the request
+  whose statement deleted it goes on. Terminating, a new login and Omeka's
+  logout (before Omeka destroys the session) revoke it the same way, and only
+  from the session it belongs to. The record is read from the database on
+  every check, never from Omeka's per-request settings cache. Omeka's user
+  forms and API neither show nor accept it.
   As a consequence, **each administrator account has one active impersonation
-  at a time**: starting another one, for example in a second browser, ends the
-  previous one on its next request.
+  at a time**: starting another one, for example in a second browser, replaces
+  the record atomically and ends the previous one on its next request; a late
+  revocation from the previous one cannot remove the newer record.
+- **Deactivating or uninstalling the module ends every impersonation.** All
+  `impersonate_active_session` records (and no other setting) are deleted when
+  the module is deactivated or uninstalled, so reactivating it never revives an
+  earlier impersonation: those sessions are terminated on their next request.
 - **Key-authenticated API requests are independent.** Requests to `/api` with
   `key_identity`/`key_credential` use a separate, non-persistent identity: they
   are neither affected by nor able to start, end or revalidate a browser
@@ -110,7 +122,8 @@ Impersonate lets trusted staff sign in as another user to reproduce issues or pr
   default priority keeps; rejections at `WARN`, restoration failures at `ERR`. Events: `impersonation.start`, `.end`, `.start_denied`
   (including requests Omeka's ACL rejects before the controller runs),
   `.start_failed`, `.nested_attempt`, `.end_denied`, `.restore_failed`,
-  `.terminated` and `.csrf_rejected`. Only allow-listed fields are written:
+  `.terminated` (with `"operation":"logout"` when the user logs out while
+  impersonating) and `.csrf_rejected`. Only allow-listed fields are written:
   tokens, session IDs, passwords, cookies, authorization headers and request
   payloads never are, and neither are exception messages. Security cleanup
   always runs before the audit write, and the audit context is collected
@@ -203,6 +216,9 @@ administrator. The module does not try to detect arbitrary providers.
   server-side record, so they end on their next request; the administrator
   signs in again.
 - An administrator can only have one active impersonation at a time.
+- Deactivating or uninstalling the module ends every active impersonation.
+- Logging out while impersonating no longer leaves a way back to the
+  administrator in a copy of the session.
 
 ## Known limitation: concurrent requests and Omeka's session handler
 
@@ -215,9 +231,13 @@ after Omeka's own logout, or after an impersonation starts, the old session ID
 is signed in as the administrator again. Only someone who holds the old
 session cookie can use it.
 
-The module protects what it owns: an impersonation session revived this way is
-terminated (its server-side record is gone) and can never return to the
-administrator. Session revival in general needs a fix in Omeka: for example
+The module protects what it owns: an impersonation session revived this way
+(after a return, a termination or a logout) is terminated, because its
+server-side record is gone, and can never return to the administrator. Two
+returns sent at the same time on one session restore the administrator at most
+once. When a session simply expires, its record stays until that
+administrator starts another impersonation or the module is deactivated; it is
+useless without the session. Session revival in general needs a fix in Omeka: for example
 updating only rows that still exist for sessions that were read from storage,
 or locking the row (`SELECT … FOR UPDATE` or `GET_LOCK()`) from read to write.
 
